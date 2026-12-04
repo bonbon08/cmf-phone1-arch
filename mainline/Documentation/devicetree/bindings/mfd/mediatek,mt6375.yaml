@@ -118,10 +118,34 @@ properties:
       - compatible
       - "#io-channel-cells"
 
-patternProperties:
-  "^mtk-gauge$":
+  gauge:
     type: object
-    description: Fuel gauge; no mainline driver yet.
+    additionalProperties: false
+    description: |
+      Fuel gauge: current over the sense resistor and its coulomb counter;
+      the battery voltage comes from the ADC.
+
+    properties:
+      compatible:
+        const: mediatek,mt6375-gauge
+
+      io-channels:
+        maxItems: 1
+
+      io-channel-names:
+        const: vbat
+
+      monitored-battery:
+        description: |
+          simple-battery node with charge-full-design-microamp-hours and an
+          OCV table; voltage-min-design-microvolt and
+          factory-internal-resistance-micro-ohms are used when present.
+
+    required:
+      - compatible
+      - io-channels
+      - io-channel-names
+      - monitored-battery
 
 required:
   - compatible
