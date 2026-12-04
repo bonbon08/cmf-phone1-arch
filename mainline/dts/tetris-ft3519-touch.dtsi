@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * CMF Phone 1 (Tetris): FocalTech FT3519 touch controller on I2C2, for
+ * mainline/drivers/input/touchscreen/focaltech-ft3519.c. Values from the vendor device
+ * tree (focaltech@38): interrupt EINT 7 falling, reset GPIO 6 (low active), touch DVDD
+ * switched by GPIO 69, 1080x2400. The vendor's vdd-supply is a PMIC LDO that mainline has
+ * no regulator for yet; the bootloader leaves it on.
+ */
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&i2c2 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	touchscreen@38 {
+		compatible = "focaltech,ft3519";
+		reg = <0x38>;
+		interrupts-extended = <&pio 7 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 6 GPIO_ACTIVE_LOW>;
+		dvdd-gpios = <&pio 69 GPIO_ACTIVE_HIGH>;
+		focaltech,display-coords = <0 0 1080 2400>;
+	};
+};

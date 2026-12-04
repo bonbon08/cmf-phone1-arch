@@ -254,3 +254,15 @@ mainline Linux 7.x. The patches are in `patches/mainline/`: first the device-tre
 The driver exposes the motor as a force-feedback device, so `feedbackd` can use it directly and
 `tetris-vibra` is not needed. The port is **not tested on hardware yet**. See
 [mainline/README.md](../mainline/README.md) for the build steps and the status.
+
+## 7.8 A mainline 7.3 kernel for the phone
+
+`mainline/apply-to-tree.sh <linux-7.3>` adds all ports to a mainline tree: the drivers (RT6010,
+FT3519, LM3644, MT6375 core, Type-C, charger, ADC and gauge) with Kconfig and Makefile entries,
+their bindings, the MT6878 SoC dtsi (`mainline/dts/mt6878.dtsi`), the phone's device tree
+`mt6878-nothing-tetris.dts` and the config fragment `tetris.config`. Mainline 7.3 already has the
+MT6878 pin controller and I2C; there is no clock driver, so the device tree uses fixed clocks at
+the bootloader's rates and the command line has `clk_ignore_unused`. The bootloader adds the
+memory size and the reserved memory. Build steps: [mainline/README.md](../mainline/README.md).
+The kernel builds; it has not booted on the phone (UFS, PMIC regulators, clocks and the display
+are still missing).

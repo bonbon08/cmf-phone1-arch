@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
-# Regenerates patches/mainline/ from a clean mainline tree: first the device-tree binding,
-# then the driver with its Kconfig, Makefile and MAINTAINERS entries.
+# Regenerates patches/mainline/ from a clean mainline tree (apply-to-tree.sh, then git diff):
+#   0001 device-tree bindings and headers
+#   0002 drivers with their Kconfig, Makefile and MAINTAINERS entries
+#   0003 MT6878 SoC dtsi, the phone's board dts and the tetris.config fragment
 #   mainline/make-patches.sh <clean-linux-tree>
 set -euo pipefail
 R=$(realpath "$(dirname "$0")/..")
 T=$(realpath "${1:?usage: make-patches.sh <clean-linux-tree>}")
 OUT=$R/patches/mainline
-BINDING=Documentation/devicetree/bindings/input/richtek,rt6010-haptic.yaml
 
 "$R/mainline/apply-to-tree.sh" "$T"
 cd "$T"
-git add -N "$BINDING" drivers/input/misc/rt6010-haptic.c
+git add -N .
 mkdir -p "$OUT"
 rm -f "$OUT"/*.patch
-git diff -- "$BINDING" > "$OUT/0001-dt-bindings-input-add-richtek-rt6010-haptic.patch"
-git diff -- drivers/input/misc/rt6010-haptic.c drivers/input/misc/Kconfig \
-    drivers/input/misc/Makefile MAINTAINERS > "$OUT/0002-Input-add-RT6010-haptic-driver.patch"
+git diff -- Documentation/devicetree/bindings include/dt-bindings \
+    > "$OUT/0001-dt-bindings-cmf-phone-1-bindings.patch"
+git diff -- drivers MAINTAINERS > "$OUT/0002-cmf-phone-1-drivers.patch"
+git diff -- arch/arm64/boot/dts/mediatek arch/arm64/configs \
+    > "$OUT/0003-arm64-dts-mediatek-add-mt6878-and-nothing-tetris.patch"
 ls -l "$OUT"

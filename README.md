@@ -349,7 +349,9 @@ a proprietary blob or a driver nobody has written yet).
 
 | Component | Today (Nothing 6.1 tree) | For 7.x | Blocker / next step | Status |
 |---|---|---|---|---|
-| Kernel config | `kernel/linux.config` on top of Nothing's defconfig | a mainline defconfig plus our fragment | list the options we need, check which exist upstream | open |
+| Kernel config | `kernel/linux.config` on top of Nothing's defconfig | arm64 `defconfig` plus `mainline/configs/tetris.config` | more options as drivers come (UFS, regulators, USB) | builds |
+| Device tree for 7.x | vendor `mt6878.dts` and the Tetris overlay | `mainline/dts/mt6878.dtsi` (CPUs, PSCI, GIC, timer, pin controller, UARTs, 13 I2C buses with fixed clocks) and `mt6878-nothing-tetris.dts` with all our device snippets | no MT6878 clock driver upstream (fixed clocks, `clk_ignore_unused`); UFS, PMIC regulators, USB, display not described | builds, not booted |
+| Mainline 7.3 kernel | — | `mainline/apply-to-tree.sh` puts all ports into a 7.3 tree; `patches/mainline/0001`–`0003` apply to a clean v7.3. Built on 4 Dec: Image, all modules and `mt6878-nothing-tetris.dtb` (arm64 defconfig + fragment, clang); our drivers and the dtb with `W=1` without warnings. The full build found a real bug: the gauge has to import the `IIO_CONSUMER` namespace on 7.x | boot it: a boot image with this Image and dtb (slot b), then storage and display | builds, not booted |
 | SO_PEERPIDFD | backported (`patches/kernel/0001`) | upstream since 6.5 | drop the patch | done on paper, check on 7.x |
 | Haptics (RT6010) | vendor `haptic` driver, ~4400 lines | port in `mainline/drivers/input/misc/rt6010-haptic.c` | mainline 7.3 builds; runs on 6.1 | built for 7.x, tested on the vendor kernel |
 | Flash LED (LM3644) | vendor V4L2 `lm3644` (`mtk_composite` flashlight), used through `tetris-torch` | port in `mainline/drivers/leds/flash/leds-lm3644.c` | mainline 7.3 builds; runs on 6.1 | built for 7.x, tested on the vendor kernel |

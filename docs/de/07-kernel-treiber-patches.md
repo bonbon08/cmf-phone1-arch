@@ -265,3 +265,15 @@ einen Port, der gegen Mainline-Linux 7.x baut. Die Patches liegen in `patches/ma
 Device-Tree-Bindung, dann der Treiber. Der Treiber stellt den Motor als Force-Feedback-Gerät bereit, damit
 `feedbackd` ihn direkt nutzen kann und `tetris-vibra` nicht gebraucht wird. Der Port ist **noch nicht auf
 echter Hardware getestet**. Schritte und Stand stehen in [mainline/README.md](../../mainline/README.md).
+
+## 7.8 Ein Mainline-7.3-Kernel für das Telefon
+
+`mainline/apply-to-tree.sh <linux-7.3>` fügt alle Ports in einen Mainline-Baum ein: die Treiber
+(RT6010, FT3519, LM3644, MT6375-Kern, Type-C, Lader, ADC und Gauge) mit Kconfig- und
+Makefile-Einträgen, ihre Bindings, die MT6878-SoC-dtsi (`mainline/dts/mt6878.dtsi`), den
+Device-Tree des Telefons `mt6878-nothing-tetris.dts` und das Config-Fragment `tetris.config`.
+Mainline 7.3 hat den Pin-Controller und I2C des MT6878 schon; einen Clock-Treiber gibt es nicht,
+deshalb nutzt der Device-Tree feste Takte mit den Raten des Bootloaders, und die Kommandozeile
+enthält `clk_ignore_unused`. Speichergröße und reservierte Bereiche trägt der Bootloader ein.
+Bauanleitung: [mainline/README.md](../../mainline/README.md). Der Kernel baut; gebootet hat er auf
+dem Telefon noch nicht (es fehlen UFS, PMIC-Regler, Takte und das Display).
