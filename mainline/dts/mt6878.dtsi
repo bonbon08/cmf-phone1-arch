@@ -200,7 +200,12 @@
 			      <0 0x11de0000 0 0x1000>,
 			      <0 0x11e60000 0 0x1000>,
 			      <0 0x1c01e000 0 0x1000>;
-			reg-names = "base", "bl", "bm", "br", "bl1", "br1", "lm", "lt", "rm", "rt",
+			/*
+			 * The names pinctrl-mt6878.c looks up (its binding lists "base", "bl", ...,
+			 * which the 7.3 driver does not find); the EINT blocks are taken by position.
+			 */
+			reg-names = "gpio", "iocfg_bl", "iocfg_bm", "iocfg_br", "iocfg_bl1",
+				    "iocfg_br1", "iocfg_lm", "iocfg_lt", "iocfg_rm", "iocfg_rt",
 				    "eint-e", "eint-s", "eint-w", "eint-c";
 			gpio-controller;
 			#gpio-cells = <2>;
@@ -208,6 +213,21 @@
 			interrupt-controller;
 			interrupts = <GIC_SPI 239 IRQ_TYPE_LEVEL_HIGH 0>;
 			#interrupt-cells = <2>;
+		};
+
+		/* the top reset generator; its non-reset register tells the bootloader the boot mode */
+		watchdog: watchdog@1c00a000 {
+			compatible = "mediatek,mt6878-wdt", "mediatek,mt6589-wdt", "syscon", "simple-mfd";
+			reg = <0 0x1c00a000 0 0x100>;
+			#reset-cells = <1>;
+
+			reboot-mode {
+				compatible = "syscon-reboot-mode";
+				offset = <0x24>;
+				mask = <0xf>;
+				mode-recovery = <2>;
+				mode-bootloader = <3>;
+			};
 		};
 
 		uart0: serial@11001000 {

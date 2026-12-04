@@ -275,5 +275,6 @@ Device-Tree des Telefons `mt6878-nothing-tetris.dts` und das Config-Fragment `te
 Mainline 7.3 hat den Pin-Controller und I2C des MT6878 schon; einen Clock-Treiber gibt es nicht,
 deshalb nutzt der Device-Tree feste Takte mit den Raten des Bootloaders, und die Kommandozeile
 enthält `clk_ignore_unused`. Speichergröße und reservierte Bereiche trägt der Bootloader ein.
-Bauanleitung: [mainline/README.md](../../mainline/README.md). Der Kernel baut; gebootet hat er auf
-dem Telefon noch nicht (es fehlen UFS, PMIC-Regler, Takte und das Display).
+Bauanleitung: [mainline/README.md](../../mainline/README.md). Der Kernel bootet auf dem Telefon bis in
+ein Test-Initramfs (über einen Boot-Shim, siehe mainline/README.md); die MT6375-Treiber, die
+Vibration und die Blitz-LED laufen darauf. Es fehlen noch UFS, PMIC-Regler, Takte und das Display.

@@ -62,11 +62,21 @@ by `initramfs/init` right before the vendor module it replaces.
 
 - **Kernel config / device tree for 7.x**: builds (4 Dec). `mainline/apply-to-tree.sh` on a clean
   v7.3 (or `patches/mainline/0001-0003`), `make ARCH=arm64 LLVM=1 defconfig tetris.config`,
-  `make Image modules dtbs`. Next steps towards a boot:
-  1. a boot image from `arch/arm64/boot/Image` + `mt6878-nothing-tetris.dtb` for slot b (check
-     how LK takes the dtb: appended to the kernel or in `vendor_boot`'s dtb section), with an
-     initramfs that only shows a sign of life (simpledrm console on the bootloader framebuffer)
-  2. an MT6878 clock driver (vendor `clk-mt6878*.c` as the template, mainline's mt8188/mt8196
+  `make Image modules dtbs`. **Boots on the phone into a test initramfs** (4 Dec):
+  `mainline/test/build-boot73.sh`, then `mainline/test/boot73/run-test.sh <n>` (log in
+  `out/boot73-log-<n>.txt`; `boot73/lk-events.sh` shows how LK/ATF saw the run). A run that
+  hangs needs Power + Volume down (the watchdog stays fed); the script waits and restores.
+  Found on the way, all fixed in the dts: pinctrl-mt6878 wants the vendor reg-names (its 7.3
+  binding says otherwise), and i2c-mt65xx's optional "vbus" regulator lookup searches the
+  bus's children and found the TCPC's vbus-supply (a deadlock; I2C5 now has `vio18`).
+  Open from the test boots:
+  1. simpledrm on the splash framebuffer: making `mblock-15-framebuffer` no-map (simpledrm
+     refuses to ioremap RAM) hangs the kernel before init. Try: a `memory-region` to a
+     reusable/mapped region and `memremap`, or the 3 buffers' exact size, or earlycon off
+  2. touch: no answer (its vdd is a PMIC LDO); needs the MT6363/MT6369 regulators (SPMI)
+  3. LK "rst from" lines and NONRST_REG2 tell a clean reboot (0x...2003, ATF "wait for system
+     reset") from a watchdog reset (STATUS 0xa0000000)
+  4. an MT6878 clock driver (vendor `clk-mt6878*.c` as the template, mainline's mt8188/mt8196
      clock drivers as the model); then real clocks for I2C/UART instead of the fixed ones
   3. PMIC regulators (MT6363/MT6369 on SPMI: mainline has mt6363 bits, check), UFS with its
      PHY and clocks (storage for the rootfs), USB (mtu3/xhci + T-PHY)

@@ -1,0 +1,85 @@
+#!/bin/busybox sh
+# First boot of the mainline 7.3 kernel on the phone: no storage, no USB yet. Everything goes to
+# the kernel log; at the end the whole log is written three times into a reserved RAM area
+# (vendor "debug_met", 0x9f3ff000, no-map) through an mmap of /dev/mem (memwrite). RAM keeps it across the warm
+# reboot, with a few flipped bits; the vendor kernel reads the copies back (boot73/memlog)
+# and mainline/test/boot73/read-memlog.py votes bit by bit.
+# After the tests the phone reboots into fastboot by itself (reboot-mode "bootloader").
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /sys/kernel/debug && mount -t debugfs none /sys/kernel/debug 2>/dev/null
+
+log() { echo "tetris73: $*" > /dev/kmsg; }
+LOG=0x9f3ff000
+COPY=0x100000
+save_log() { # the kernel log, three times into reserved RAM (see the header)
+    dmesg > /tmp/log 2>&1
+    n=$(wc -c < /tmp/log)
+    if [ "$n" -gt $((COPY - 64)) ]; then
+        tail -c $((COPY - 64)) /tmp/log > /tmp/log2; mv /tmp/log2 /tmp/log; n=$(wc -c < /tmp/log)
+    fi
+    printf 'TETRISLOG %08d\n' "$n" > /tmp/out
+    cat /tmp/log >> /tmp/out
+    for i in 0 1 2; do
+        memwrite $(printf '0x%x' $((LOG + i * COPY))) /tmp/out || log "memwrite copy $i failed: $?"
+    done
+}
+dump() { # dump <label> <command...>: each output line into the kernel log, then save it
+    label=$1; shift
+    "$@" 2>&1 | while IFS= read -r l; do echo "tetris73: $label: $l" > /dev/kmsg; done
+    save_log
+}
+
+log "alive: $(uname -r), $(cut -d' ' -f1 /proc/uptime) s"
+wdt() { # the top reset generator: mode, length, restart counter (vendor WDT_COUNTER 0x514)
+    log "wdt at $(cut -d' ' -f1 /proc/uptime) s: mode $(devmem 0x1c00a000 32) length $(devmem 0x1c00a004 32) counter $(devmem 0x1c00a514 32) $(cat /sys/class/watchdog/watchdog0/state 2>/dev/null) timeleft $(cat /sys/class/watchdog/watchdog0/timeleft 2>/dev/null)"
+}
+wdt
+dump cmdline cat /proc/cmdline
+dump cpus grep -c processor /proc/cpuinfo
+dump mem head -3 /proc/meminfo
+
+# our ports (the MT6375 core is built in)
+for m in mt6375-adc mt6375-charger mt6375-gauge tcpci_mt6375 focaltech-ft3519 rt6010-haptic \
+         leds-lm3644 fsa4480 snd-soc-aw88261; do
+    dump "modprobe $m" modprobe "$m"
+done
+sleep 5
+dump i2c ls /sys/bus/i2c/devices
+dump drivers sh -c 'for d in /sys/bus/i2c/devices/*/driver /sys/bus/platform/devices/*mt6375*/driver; do [ -e "$d" ] && echo "$(basename $(dirname $d)) -> $(basename $(readlink $d))"; done'
+dump psy sh -c 'for p in /sys/class/power_supply/*; do echo "$(basename $p): $(cat $p/uevent 2>/dev/null | tr "\n" " ")"; done'
+dump iio sh -c 'for d in /sys/bus/iio/devices/iio:device*; do echo "$(cat $d/name): $(for f in $d/in_*_raw; do printf "%s=%s " $(basename $f) $(cat $f 2>/dev/null); done)"; done'
+dump input sh -c 'cat /proc/bus/input/devices | grep -E "^N:"'
+dump leds ls /sys/class/leds
+dump typec ls /sys/class/typec
+dump fb sh -c 'ls /dev/fb* /dev/dri 2>&1; cat /proc/fb'
+dump deferred cat /sys/kernel/debug/devices_deferred
+dump i2c5-links sh -c 'for l in /sys/devices/platform/soc/11280000.i2c/supplier:*; do echo "$(basename $l): $(cat $l/status 2>/dev/null)"; done'
+dump devlinks sh -c 'for l in /sys/class/devlink/*; do s=$(cat $l/status); [ "$s" = active ] || echo "$(basename $l): $s"; done' 
+dump dmesg-errors sh -c 'dmesg | grep -i -E "error|fail|unable|cannot" | tail -40'
+
+# something on the screen, if the framebuffer is the one shown
+if [ -e /dev/tty0 ]; then
+    for i in 1 2 3 4 5; do echo "Linux $(uname -r) auf dem CMF Phone 1 - Test $i" > /dev/tty0; done
+fi
+
+log "waiting for the deferred probe timeout (10 s)"
+save_log
+while [ "$(cut -d. -f1 /proc/uptime)" -lt 16 ]; do sleep 1; done
+dump "late deferred" cat /sys/kernel/debug/devices_deferred
+dump "late psy" sh -c 'for p in /sys/class/power_supply/*; do echo "$(basename $p): $(cat $p/uevent 2>/dev/null | tr "\n" " ")"; done'
+dump "late iio" sh -c 'for d in /sys/bus/iio/devices/iio:device*; do echo "$(cat $d/name): $(for f in $d/in_*_raw; do printf "%s=%s " $(basename $f) $(cat $f 2>/dev/null); done)"; done'
+dump "late typec" ls /sys/class/typec
+dump "late mt6375" sh -c 'dmesg | grep -i -E "mt6375|tcpc|11280000" | tail -30'
+log "tests done"
+save_log
+sync
+log "log saved ($n bytes), fastboot in 20 s"
+sleep 20
+log "reboot to fastboot"
+reboot-mode bootloader
+sleep 10
+reboot -f
