@@ -100,10 +100,28 @@ properties:
       - interrupts
       - interrupt-names
 
-patternProperties:
-  "^(adc|mtk-gauge)$":
+  adc:
     type: object
-    description: ADC and fuel gauge; no mainline drivers yet.
+    additionalProperties: false
+    description: |
+      Charger ADC with one-shot conversions; channel numbers as in
+      dt-bindings/iio/adc/mediatek,mt6375-adc.h.
+
+    properties:
+      compatible:
+        const: mediatek,mt6375-adc
+
+      "#io-channel-cells":
+        const: 1
+
+    required:
+      - compatible
+      - "#io-channel-cells"
+
+patternProperties:
+  "^mtk-gauge$":
+    type: object
+    description: Fuel gauge; no mainline driver yet.
 
 required:
   - compatible
@@ -129,6 +147,11 @@ examples:
             interrupts-extended = <&pio 15 IRQ_TYPE_LEVEL_LOW>;
             interrupt-controller;
             #interrupt-cells = <1>;
+
+            adc {
+                compatible = "mediatek,mt6375-adc";
+                #io-channel-cells = <1>;
+            };
 
             tcpc {
                 compatible = "mediatek,mt6375-tcpc";

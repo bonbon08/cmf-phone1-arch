@@ -17,6 +17,9 @@
  * 500 mA); the vendor tree also sets MIVR 4.4 V, 14.5 V VBUS OVP, a 10 h timer and IR
  * compensation 32 mV / 16.7 mOhm, which the driver programs itself. The OTG boost keeps
  * the voltage the bootloader left (5.4 V on this phone) unless constrained here.
+ *
+ * ADC (mainline/drivers/iio/adc/mt6375-adc.c): VBUS, VSYS, VBAT, IBUS, IBAT, die and
+ * battery NTC temperature for the charger and the gauge (io-channels = <&mt6375_adc N>).
  */
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/usb/pd.h>
@@ -39,6 +42,11 @@
 		interrupt-controller;
 		#interrupt-cells = <1>;
 		wakeup-source;
+
+		mt6375_adc: adc {
+			compatible = "mediatek,mt6375-adc";
+			#io-channel-cells = <1>;
+		};
 
 		chg {
 			compatible = "mediatek,mt6375-chg";

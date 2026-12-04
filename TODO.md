@@ -22,17 +22,14 @@ Status values as in the README. All ports live in `mainline/`, build for the pho
 `mainline/test/build-for-phone.sh` (6.1) and for 7.3 as external modules in `out/mainline-7.3`
 (`make ARCH=arm64 LLVM=1 W=1 M=<dir> modules`; modpost errors there only mean no Module.symvers).
 
-### Next: MT6375 fuel gauge and ADC
+### Next: MT6375 fuel gauge
 
-Core (`mainline/drivers/mfd/mt6375.c`), Type-C (`tcpci_mt6375.c`) and charger
-(`mt6375-charger.c`) are written and build; none has run (see "Not run yet" below).
+Core (`mainline/drivers/mfd/mt6375.c`), Type-C (`tcpci_mt6375.c`), charger
+(`mt6375-charger.c`) and ADC (`mainline/drivers/iio/adc/mt6375-adc.c`) are written and build; none has run (see "Not run yet" below).
 
-1. **ADC first** (smaller, the charger and gauge want it): vendor
-   `src/kernel_device_modules-6.1/drivers/iio/adc/mt6375-adc.c` (check the path with
-   `grep -rl mediatek,mt6375-adc src/kernel_device_modules-6.1`). Mainline template:
-   `drivers/iio/adc/mt6370-adc.c`. Channels used by the vendor charger (DT `io-channels`):
-   CHGVINDIV5, VSYS, VBAT, IBUS, IBAT, TEMP_JC, USBDP, USBDM. ADC done IRQ is 44 (`adc_donei`).
-   Add an MFD cell (`mediatek,mt6375-adc` is already a cell) and `#io-channel-cells` to the binding.
+1. ~~**ADC**~~ done 4 Dec: `mainline/drivers/iio/adc/mt6375-adc.c` (built for 6.1 and 7.3, not run;
+   scales checked against the vendor ADC). Binding not checked with dt-schema (install
+   `dtschema` and run `make dt_binding_check` in the 7.3 tree).
 2. **Gauge**: vendor `drivers/power/nt_supply/mt6375-gauge.c` (hardware) plus
    `mtk_battery*.c` (algorithm, ~1800 lines in `mtk_battery_algo.c`). Mainline has nothing alike
    for MediaTek. Plan: a plain power_supply "battery" with voltage/current/temperature from the
@@ -41,7 +38,8 @@ Core (`mainline/drivers/mfd/mt6375.c`), Type-C (`tcpci_mt6375.c`) and charger
    must re-sync at end of charge (VBAT >= 4.40 V, |I| < 150 mA for 3 min), or an error in the
    saved level stays forever. Gauge IRQs: 104 `gm30_evt` (the vendor handles it in the hard IRQ),
    names in the vendor DT node `mtk-gauge`.
-3. Charger follow-ups: ADC readings (VBUS, IBUS) in the power supply once the ADC exists; the
+3. Charger follow-ups: ADC readings (VBUS, IBUS) in the power supply through `io-channels`
+   (`&mt6375_adc MT6375_ADC_CHGVIN` / `MT6375_ADC_IBUS`); the
    SC8541 charge pump (I2C11 0x6a, vendor `sc8541_charger.c`) for fast charging and PD above 5 V
    (then add higher sink PDOs in `mainline/dts/tetris-mt6375.dtsi`).
 
@@ -51,7 +49,7 @@ These need a 7.x kernel on the phone; on the vendor kernel the MT6375 core would
 from the vendor charger and gauge (charging and battery level would stop).
 
 - `mainline/drivers/mfd/mt6375.c`, `mainline/drivers/usb/typec/tcpm/tcpci_mt6375.c`,
-  `mainline/drivers/power/supply/mt6375-charger.c` (checked read-only on the phone through
+  `mainline/drivers/power/supply/mt6375-charger.c`, `mainline/drivers/iio/adc/mt6375-adc.c` (checked read-only on the phone through
   i2c-dev: ids, RT2 bank, IRQ masks, every charger field decodes to the vendor driver's values)
 - HL5280 audio switch = mainline `fsa4480` (`mainline/dts/tetris-hl5280-audioswitch.dtsi`)
 - AW88261 speaker amp = mainline `aw88261` with the vendor `aw882xx_acf.bin`
