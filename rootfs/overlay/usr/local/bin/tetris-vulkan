@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs a program with Vulkan on the Mali-G615 GPU: the vendor driver through libhybris
+# (Halium container) behind tetris-vk-compat, which adds VK_KHR_push_descriptor and
+# VK_EXT_vertex_attribute_divisor (Minecraft's Vulkan backend needs both).
+#   tetris-vulkan vkcube-wayland
+# Prism Launcher: instance settings -> Custom commands -> Wrapper command: tetris-vulkan
+# TETRIS_VK_DEBUG=1 logs what the compat library does.
+if [ ! -e /vendor/lib64/hw/vulkan.mali.so ] && [ ! -e /vendor/lib64/egl/vulkan.mali.so ]; then
+    echo "tetris-vulkan: /vendor is not mapped, start the container: sudo systemctl start tetris-android" >&2
+    exec "$@"
+fi
+set -a; . /etc/tetris-android/hybris.env; set +a
+export LD_LIBRARY_PATH="/opt/tetris-vk-compat/lib:/opt/tetris-hybris-vulkan/lib:$LD_LIBRARY_PATH"
+export HYBRIS_VULKANPLATFORM=wayland
+# libhybris needs static TLS: it can't be dlopen()ed later, so load it with the program
+export LD_PRELOAD=/opt/libhybris/lib/libhybris-common.so.1${LD_PRELOAD:+:$LD_PRELOAD}
+exec "$@"

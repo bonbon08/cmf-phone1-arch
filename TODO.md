@@ -13,7 +13,7 @@ add what you find.
 | Torch tile in the control centre | Nothing shell → swipe down → "Taschenlampe" | Nothing_Wayland `shell/nothing_de/control.py` |
 | Fingerprint after a reboot | unlock with the finger after the next boots; if not: `sudo tetris-fp list`, `ls /dev/goodix_fp` (see docs/09, Fingerprint). Cause on 4 Dec: the phone still ran the old `tetris-fp-hal` without the TEE wait; deployed on 4 Dec | `rootfs/overlay/usr/local/bin/tetris-fp-hal` |
 | Upper case on the lock screen | ⇧ key on the lock screen keyboard (tap: next letter, twice: caps lock); hot-installed into the old nothing-de 0.1.0 on the phone, active after a reboot | Nothing_Wayland branch `lockscreen-shift` (PR open) |
-| Minecraft speed | play the 26.3 instance: lighter settings written to `options.txt` on 4 Dec (old file: `options.txt.vorher-2026-12-04`), `mesa_glthread` in the wrapper. If it still stutters: try `LP_NUM_THREADS=4..6` in the wrapper | `rootfs/overlay/usr/local/bin/prismlauncher` |
+| Minecraft on the GPU | start the 26.3 instance from Prism as usual (wrapper command `tetris-vulkan` is set in its `instance.cfg`, old file `instance.cfg.vorher-2026-12-04`; backend Vulkan, max 60 FPS). Raise the render distance if it runs well. Tested on 4 Dec only with a direct Java launch (no Prism account dialog over SSH) | `rootfs/src/tetris-vk-compat`, `rootfs/overlay/usr/local/bin/tetris-vulkan` |
 | Clock in the status bar | correct (CET) after the next reboot; `/etc/localtime` was linked by hand on 14 Nov | `scripts/build-rootfs.sh` (TIMEZONE) |
 
 ## Move to mainline 7.x: drivers
@@ -74,6 +74,14 @@ by `initramfs/init` right before the vendor module it replaces.
   rt6160, rt4831, rt5512, upm6720.
 
 ## Open features on the current (vendor) system
+
+- **Desktop OpenGL on the GPU**: Zink on the Mali Vulkan (with `tetris-vk-compat`) would give
+  OpenGL 4.x, but Mesa's EGL only loads Zink on Wayland with a DRM render node (`failed to
+  create dri2 screen`; with `LIBGL_ALWAYS_SOFTWARE` Zink wants a CPU device). Needs a Mesa
+  patch: Zink through kopper on the swrast path with a hardware Vulkan device.
+- **libhybris patch 0004** is only rebuilt into the Vulkan Wayland platform on the phone
+  (`/opt/libhybris/lib/libhybris/vulkanplatform_wayland.so`, old one `.orig`); the EGL Wayland
+  platform shares the file and gets it with the next `build-libhybris.sh` (untested there).
 
 - **Calls**: no audio; incoming calls only on MIPC (`rootfs/src/tetris-mipc`, `tetris-voicecall`).
 - **Standby**: the SoC hangs in deep sleep; suspend is disabled.

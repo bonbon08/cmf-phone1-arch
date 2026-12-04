@@ -352,10 +352,11 @@ WLAN mit Internet auf dem Telefon.
 1. `system.img` per `scp` auf das Telefon und nach `/var/lib/lxc/android/system.img`.
 2. Quellen auf das Telefon kopieren: `pkgbuilds/*.sh`, die wlroots-Patch-Datei, Patches für
    libhybris, `patches/modemmanager/tetris`, `rootfs/src/tetris-camera-app`, `tetris-gnss`,
-   `tetris-fp`.
+   `tetris-fp`, `tetris-vk-compat`.
 3. Auf dem Telefon ausführen: `build-libhybris.sh`, `build-wlroots-phoc.sh`,
    `build-mm-plugin-tetris.sh`.
-4. Kamera-App, GPS-Client und Fingerabdruck-Client mit `make` bauen und installieren.
+4. Kamera-App, GPS-Client, Fingerabdruck-Client und die Vulkan-Kompatibilitätsbibliothek
+   (`/opt/tetris-vk-compat`) mit `make` bauen und installieren.
 5. `setup-nothing.sh` (wenn nicht `PHOSH=1`).
 6. `touch /etc/tetris-android/gpu-shell` und Neustart.
 
