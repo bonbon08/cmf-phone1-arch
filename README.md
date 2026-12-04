@@ -296,7 +296,10 @@ start (15 s → 2 s).
 without the libhybris libraries and with SDL on native Wayland, so the game renders with
 Mesa's llvmpipe (OpenGL 4.6, software). The Mali GPU can't do it: its EGL is GLES-only, its
 Vulkan lacks `VK_KHR_push_descriptor`/`VK_EXT_vertex_attribute_divisor` that Minecraft's
-Vulkan backend needs, and Zink on it fails to create a screen.
+Vulkan backend needs, and Zink on it fails to create a screen. Software rendering needs light
+settings: render distance 6, simulation distance 5, no smooth lighting, clouds, mipmaps or
+entity shadows, 30 FPS (with render distance 16 and "fancy" the integrated server fell 100
+ticks behind); the wrapper turns on Mesa's GL thread (`mesa_glthread`).
 The fingerprint unlock works with the Nothing lock screen (LockedHint, logind Unlock; the
 sensor spot is drawn above the lock screen). The screen goes off after 60 s without touch
 (Einstellungen → Telefon). Apps get `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=16384`

@@ -201,7 +201,7 @@ start can be shown on the phone with `systemd-analyze critical-chain`.
 | `tetris-fpd` | sh | unlocks with the fingerprint. Only runs when a finger is enrolled |
 | `tetris-fp-overlay` | Python (GTK 3) | shows a white circle over the sensor as a layer-shell window above the lock screen. The bright spot lights the finger for the optical sensor |
 | `tetris-screenshot` | Python | screenshot when both volume keys are pressed. Saves to `~/Pictures/Screenshots` |
-| `prismlauncher` | sh | starts Prism Launcher with a clean graphics environment (SDL on Wayland, Mesa software OpenGL) |
+| `prismlauncher` | sh | starts Prism Launcher with a clean graphics environment (SDL on Wayland, Mesa software OpenGL with GL thread) |
 
 ### Desktop profile (`overlay-desktop/usr/local/bin/`)
 

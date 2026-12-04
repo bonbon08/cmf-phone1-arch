@@ -7,12 +7,12 @@ for i in $(seq 60); do
     [ "$($A /system/bin/getprop servicemanager.ready 2>/dev/null)" = true ] && break
     sleep 1
 done
-# A failed HAL start (e.g. before the TEE was up) removes the sensor's device node;
-# binding the driver again creates it
-if [ ! -e /dev/goodix_fp ] && [ -e /sys/bus/spi/drivers/goodix_fp ]; then
-    echo spi1.0 > /sys/bus/spi/drivers/goodix_fp/unbind 2>/dev/null
-    echo spi1.0 > /sys/bus/spi/drivers/goodix_fp/bind
-    sleep 1
+# A failed HAL start (e.g. before the TEE was up) removes the sensor's device node
+# (GF_IOC_REMOVE). Unbinding and binding goodix_fp again crashes the vendor kernel
+# (seen 4 Dec 2026), so only a reboot brings it back.
+if [ ! -e /dev/goodix_fp ]; then
+    echo "tetris-fp-hal: /dev/goodix_fp is gone (failed HAL start), reboot needed" >&2
+    exit 2
 fi
 # the container has its own /dev: make sure the node is there too
 R=$(lxc-info -n android -p -H)

@@ -1,6 +1,6 @@
 # Open work
 
-Handoff list for the next session (state of 2026-11-14). The README's roadmap tables say *what*
+Handoff list for the next session (state of 2026-12-04). The README's roadmap tables say *what*
 works; this file says *what to do next* and where to start. Keep it current: strike what is done,
 add what you find.
 
@@ -11,6 +11,9 @@ add what you find.
 | USB keyboard over an OTG adapter | plug it in; `cat /sys/class/usb_role/*/role` should say `host`, `journalctl -b \| grep tetris-usb-role` shows "host (Type-C stack)" | `rootfs/overlay/usr/local/bin/tetris-usb-role` |
 | Double-tap to wake (FT3519 port) | `sudo python3 mainline/test/gesture-test.py` on the phone, then double-tap the dark screen; touch must work after waking | `mainline/drivers/input/touchscreen/focaltech-ft3519.c` |
 | Torch tile in the control centre | Nothing shell → swipe down → "Taschenlampe" | Nothing_Wayland `shell/nothing_de/control.py` |
+| Fingerprint after a reboot | unlock with the finger after the next boots; if not: `sudo tetris-fp list`, `ls /dev/goodix_fp` (see docs/09, Fingerprint). Cause on 4 Dec: the phone still ran the old `tetris-fp-hal` without the TEE wait; deployed on 4 Dec | `rootfs/overlay/usr/local/bin/tetris-fp-hal` |
+| Upper case on the lock screen | ⇧ key on the lock screen keyboard (tap: next letter, twice: caps lock); hot-installed into the old nothing-de 0.1.0 on the phone, active after a reboot | Nothing_Wayland branch `lockscreen-shift` (PR open) |
+| Minecraft speed | play the 26.3 instance: lighter settings written to `options.txt` on 4 Dec (old file: `options.txt.vorher-2026-12-04`), `mesa_glthread` in the wrapper. If it still stutters: try `LP_NUM_THREADS=4..6` in the wrapper | `rootfs/overlay/usr/local/bin/prismlauncher` |
 | Clock in the status bar | correct (CET) after the next reboot; `/etc/localtime` was linked by hand on 14 Nov | `scripts/build-rootfs.sh` (TIMEZONE) |
 
 ## Move to mainline 7.x: drivers
@@ -86,5 +89,8 @@ by `initramfs/init` right before the vendor module it replaces.
   intended. Check with a wall charger.
 - Android `charger` service in the Halium container restarts every 5 s ("cannot set
   capabilities for charger"): harmless, but noise and wakeups; could be disabled in the container.
+- **Nothing shell on the phone is old**: the installed nothing-de 0.1.0 is from 14 Nov (Nothing_Wayland
+  `2c84408`); main has themes, splash etc. since. Rebuild and install it (makepkg on the phone),
+  then `lockscreen.py` comes from the package again.
 - Harmless kernel warnings at boot: `enable_irq` unbalanced in `mt6375_battery` (via
   `fg_sw_bat_cycle_accu`), `scs_patch` on module load.

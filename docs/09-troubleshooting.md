@@ -217,6 +217,12 @@ sudo tetris-fp enroll                       # enrol again
 
 Unlocking only works when a finger is enrolled. The light spot (`tetris-fp-overlay`) needs the layer shell of the interface.
 
+If `sudo tetris-fp list` fails without a message and `/dev/goodix_fp` is gone, the HAL started
+before the TEE had loaded its secure drivers (`dmesg | grep 0x202`, logcat `GF_ERROR_SPI_TRANSFER_ERROR`)
+and the driver removed its device node. Only a reboot brings it back: unbinding and binding
+`goodix_fp` crashes the vendor kernel. `tetris-fp-hal` waits for "Daemon running" of
+`mcDriverDaemon` to avoid this.
+
 ### GPS
 
 `tetris-gnss` delivers NMEA sentences to geoclue as soon as an app asks for the location. The receiver is
