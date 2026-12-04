@@ -223,6 +223,12 @@ sudo tetris-fp enroll                       # neu registrieren
 Das Entsperren funktioniert nur, wenn ein Finger registriert ist. Der Lichtfleck
 (`tetris-fp-overlay`) braucht die Layer-Shell der Oberfläche.
 
+Scheitert `sudo tetris-fp list` ohne Meldung und fehlt `/dev/goodix_fp`, ist die HAL gestartet,
+bevor der TEE seine Secure-Treiber geladen hatte (`dmesg | grep 0x202`, logcat
+`GF_ERROR_SPI_TRANSFER_ERROR`), und der Treiber hat seinen Geräteknoten entfernt. Nur ein
+Neustart holt ihn zurück: `goodix_fp` zu entbinden und neu zu binden bringt den Vendor-Kernel
+zum Absturz. `tetris-fp-hal` wartet deshalb auf "Daemon running" von `mcDriverDaemon`.
+
 ### GPS
 
 `tetris-gnss` liefert NMEA-Sätze an geoclue, sobald eine App den Standort anfragt. Der

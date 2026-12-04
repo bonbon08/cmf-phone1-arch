@@ -202,7 +202,7 @@ genaue Ablauf eines Starts zeigt `systemd-analyze critical-chain` auf dem Telefo
 | `tetris-fpd` | sh | Entsperren per Fingerabdruck. Läuft nur, wenn ein Finger registriert ist |
 | `tetris-fp-overlay` | Python (GTK 3) | Zeigt einen weißen Kreis über dem Sensor als Layer-Shell-Fenster über dem Sperrbildschirm. Der helle Fleck beleuchtet den Finger für den optischen Sensor |
 | `tetris-screenshot` | Python | Screenshot bei beiden Lautstärketasten. Speichert in `~/Pictures/Screenshots` |
-| `prismlauncher` | sh | Startet Prism Launcher mit sauberer Grafikumgebung (SDL auf Wayland, Mesa-Software-OpenGL) |
+| `prismlauncher` | sh | Startet Prism Launcher mit sauberer Grafikumgebung (SDL auf Wayland, Mesa-Software-OpenGL mit GL-Thread) |
 
 ### Desktop-Profil (`overlay-desktop/usr/local/bin/`)
 

@@ -9,6 +9,8 @@ ExecStart=/usr/local/bin/tetris-fp-hal
 ExecStopPost=-/bin/sh -c "echo 0 > /proc/touchpanel/fod_mode; echo 0 > /sys/panel_feature/ui_status; echo 0 > /sys/panel_feature/hbm_mode"
 Restart=on-failure
 RestartSec=5
+# exit 2: the sensor node is gone, restarting cannot help
+RestartPreventExitStatus=2
 
 [Install]
 WantedBy=multi-user.target

@@ -10,4 +10,7 @@
 #   works and saves the detour.
 unset LD_LIBRARY_PATH HYBRIS_LD_LIBRARY_PATH LD_PRELOAD __EGL_VENDOR_LIBRARY_FILENAMES
 export SDL_VIDEO_DRIVER=wayland
+# llvmpipe renders on the CPU; Mesa's GL thread takes the driver work off Minecraft's
+# render thread
+export mesa_glthread=true
 exec /usr/bin/prismlauncher "$@"
