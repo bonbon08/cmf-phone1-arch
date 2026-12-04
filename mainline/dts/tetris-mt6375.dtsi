@@ -20,7 +20,13 @@
  *
  * ADC (mainline/drivers/iio/adc/mt6375-adc.c): VBUS, VSYS, VBAT, IBUS, IBAT, die and
  * battery NTC temperature for the charger and the gauge (io-channels = <&mt6375_adc N>).
+ *
+ * Gauge (mainline/drivers/power/supply/mt6375-gauge.c): coulomb counting with OCV, rest and
+ * end-of-charge anchors. The OCV table is the vendor's 25 C battery profile
+ * (battery0-profile-t1, Qmax 5142 mAh) in 5 % steps; the internal resistance its 50 %
+ * value. The sense resistor is the vendor's r-fg-value 2 (20 mOhm), car-tune 1.0.
  */
+#include <dt-bindings/iio/adc/mediatek,mt6375-adc.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/usb/pd.h>
 
@@ -31,6 +37,15 @@
 		constant-charge-current-max-microamp = <2000000>;
 		charge-term-current-microamp = <500000>;
 		charge-full-design-microamp-hours = <5000000>;
+		voltage-min-design-microvolt = <3400000>;
+		factory-internal-resistance-micro-ohms = <135000>;
+		ocv-capacity-celsius = <25>;
+		ocv-capacity-table-0 = <4479400 100>, <4424222 95>, <4376075 90>, <4320801 85>,
+				       <4258927 80>, <4195209 75>, <4133646 70>, <4076165 65>,
+				       <4023513 60>, <3956658 55>, <3905850 50>, <3872353 45>,
+				       <3845262 40>, <3822816 35>, <3804244 30>, <3777511 25>,
+				       <3752912 20>, <3723957 15>, <3698266 10>, <3652551 5>,
+				       <2933400 0>;
 	};
 };
 
@@ -46,6 +61,13 @@
 		mt6375_adc: adc {
 			compatible = "mediatek,mt6375-adc";
 			#io-channel-cells = <1>;
+		};
+
+		gauge {
+			compatible = "mediatek,mt6375-gauge";
+			io-channels = <&mt6375_adc MT6375_ADC_VBAT>;
+			io-channel-names = "vbat";
+			monitored-battery = <&battery>;
 		};
 
 		chg {
