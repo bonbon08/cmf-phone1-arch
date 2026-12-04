@@ -12,10 +12,10 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..c97824b0b
+index 000000000..d362c1722
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,108 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
@@ -47,7 +47,46 @@ index 000000000..c97824b0b
 +	};
 +
 +	chosen {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
 +		stdout-path = "serial0:921600n8";
++
++		/*
++		 * The bootloader's splash framebuffer (atag,videolfb: 0xfe0d0000, 31 MiB): three
++		 * 1080x2400 buffers with lines padded to 1088 pixels. Its display path stays on as
++		 * long as nothing touches the clocks (clk_ignore_unused). The bootloader reserves
++		 * the memory (mblock-15-framebuffer).
++		 */
++		framebuffer0: framebuffer@fe0d0000 {
++			compatible = "simple-framebuffer";
++			reg = <0 0xfe0d0000 0 (1088 * 2400 * 4)>;
++			width = <1080>;
++			height = <2400>;
++			stride = <(1088 * 4)>;
++			format = "a8r8g8b8";
++			/*
++			 * Off for now: simpledrm needs the memory no-map (it refuses to ioremap
++			 * RAM), and with this region no-map the kernel hangs within its first
++			 * 0.1 s (before init, the watchdog still fed). See TODO.md.
++			 */
++			status = "disabled";
++		};
++	};
++
++	/*
++	 * 1.8 V I/O rail of the PMIC, on for good (no MT6363 regulator driver yet). It powers
++	 * the I2C pull-ups; described as I2C5's bus supply because i2c-mt65xx asks for a "vbus"
++	 * regulator and the regulator core then searches the bus's children: it would find the
++	 * MT6375 TCPC's vbus-supply (the charger's OTG boost, below this very bus) and the bus
++	 * would wait for it forever.
++	 */
++	vio18: regulator-vio18 {
++		compatible = "regulator-fixed";
++		regulator-name = "vio18";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		regulator-always-on;
 +	};
 +
 +	/* the bootloader overwrites the size (8 GiB on this phone) */
@@ -77,6 +116,7 @@ index 000000000..c97824b0b
 +&i2c5 {
 +	status = "okay";
 +	clock-frequency = <1000000>;
++	vbus-supply = <&vio18>;
 +};
 +
 +/* AW88261 speaker amplifier, LM3644 flash LED */
@@ -86,10 +126,10 @@ index 000000000..c97824b0b
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..ca543b4eb
+index 000000000..5da57e152
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,387 @@
+@@ -0,0 +1,407 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -292,7 +332,12 @@ index 000000000..ca543b4eb
 +			      <0 0x11de0000 0 0x1000>,
 +			      <0 0x11e60000 0 0x1000>,
 +			      <0 0x1c01e000 0 0x1000>;
-+			reg-names = "base", "bl", "bm", "br", "bl1", "br1", "lm", "lt", "rm", "rt",
++			/*
++			 * The names pinctrl-mt6878.c looks up (its binding lists "base", "bl", ...,
++			 * which the 7.3 driver does not find); the EINT blocks are taken by position.
++			 */
++			reg-names = "gpio", "iocfg_bl", "iocfg_bm", "iocfg_br", "iocfg_bl1",
++				    "iocfg_br1", "iocfg_lm", "iocfg_lt", "iocfg_rm", "iocfg_rt",
 +				    "eint-e", "eint-s", "eint-w", "eint-c";
 +			gpio-controller;
 +			#gpio-cells = <2>;
@@ -300,6 +345,21 @@ index 000000000..ca543b4eb
 +			interrupt-controller;
 +			interrupts = <GIC_SPI 239 IRQ_TYPE_LEVEL_HIGH 0>;
 +			#interrupt-cells = <2>;
++		};
++
++		/* the top reset generator; its non-reset register tells the bootloader the boot mode */
++		watchdog: watchdog@1c00a000 {
++			compatible = "mediatek,mt6878-wdt", "mediatek,mt6589-wdt", "syscon", "simple-mfd";
++			reg = <0 0x1c00a000 0 0x100>;
++			#reset-cells = <1>;
++
++			reboot-mode {
++				compatible = "syscon-reboot-mode";
++				offset = <0x24>;
++				mask = <0xf>;
++				mode-recovery = <2>;
++				mode-bootloader = <3>;
++			};
 +		};
 +
 +		uart0: serial@11001000 {
@@ -774,10 +834,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..72ad5ec60
+index 000000000..5c04deba9
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,43 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -810,3 +870,14 @@ index 000000000..72ad5ec60
 +CONFIG_LEDS_LM3644=m
 +CONFIG_TYPEC_MUX_FSA4480=m
 +CONFIG_SND_SOC_AW88261=m
++# boot log across reboots: the bootloader passes ramoops.mem_address etc. on the command line
++CONFIG_PSTORE=y
++CONFIG_PSTORE_RAM=y
++CONFIG_PSTORE_CONSOLE=y
++CONFIG_PSTORE_PMSG=y
++# reboot into fastboot (reboot-mode under the watchdog, as in the vendor tree)
++CONFIG_MEDIATEK_WATCHDOG=y
++CONFIG_POWER_RESET=y
++CONFIG_REBOOT_MODE=y
++CONFIG_SYSCON_REBOOT_MODE=y
++CONFIG_FRAMEBUFFER_CONSOLE=y

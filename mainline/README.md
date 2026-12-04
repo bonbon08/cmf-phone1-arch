@@ -48,7 +48,18 @@ make ARCH=arm64 LLVM=1 O=../build-7.3-tetris -j"$(nproc)" Image modules dtbs
 # Image: arch/arm64/boot/Image, device tree: arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dtb
 ```
 
-The kernel has not booted on the phone yet. What is missing for a useful boot: an MT6878 clock
+Boot it on the phone (slot b, from the running vendor system):
+
+```sh
+mainline/test/build-boot73.sh        # shim + Image + dtb -> out/boot73-boot.img, test initramfs
+mainline/test/boot73/run-test.sh 1   # flash, boot, come back, read the log -> out/boot73-log-1.txt
+```
+
+The shim (`test/boot73/shim`) is needed because the stock bootloader only boots the vendor
+device tree; it starts the 7.3 kernel with ours. The test initramfs (`test/boot73/init`) loads
+our modules, dumps devices, power supplies, IIO and deferred probes into the kernel log and saves
+it into reserved RAM after every step; then it reboots into fastboot. On 4 Dec the MT6375 parts,
+haptics, flash, FSA4480 and AW88261 bound on 7.3; touch and simpledrm do not work yet (TODO.md). What is missing for a useful boot: an MT6878 clock
 driver (the device tree uses fixed clocks and `clk_ignore_unused`), the PMIC regulators
 (MT6363/MT6369), UFS (storage) with its clocks and PHY, USB, and the display (simpledrm on the
 bootloader's framebuffer is the only console). The phone has no reachable UART.

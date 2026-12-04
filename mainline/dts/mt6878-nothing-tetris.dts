@@ -29,7 +29,46 @@
 	};
 
 	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
 		stdout-path = "serial0:921600n8";
+
+		/*
+		 * The bootloader's splash framebuffer (atag,videolfb: 0xfe0d0000, 31 MiB): three
+		 * 1080x2400 buffers with lines padded to 1088 pixels. Its display path stays on as
+		 * long as nothing touches the clocks (clk_ignore_unused). The bootloader reserves
+		 * the memory (mblock-15-framebuffer).
+		 */
+		framebuffer0: framebuffer@fe0d0000 {
+			compatible = "simple-framebuffer";
+			reg = <0 0xfe0d0000 0 (1088 * 2400 * 4)>;
+			width = <1080>;
+			height = <2400>;
+			stride = <(1088 * 4)>;
+			format = "a8r8g8b8";
+			/*
+			 * Off for now: simpledrm needs the memory no-map (it refuses to ioremap
+			 * RAM), and with this region no-map the kernel hangs within its first
+			 * 0.1 s (before init, the watchdog still fed). See TODO.md.
+			 */
+			status = "disabled";
+		};
+	};
+
+	/*
+	 * 1.8 V I/O rail of the PMIC, on for good (no MT6363 regulator driver yet). It powers
+	 * the I2C pull-ups; described as I2C5's bus supply because i2c-mt65xx asks for a "vbus"
+	 * regulator and the regulator core then searches the bus's children: it would find the
+	 * MT6375 TCPC's vbus-supply (the charger's OTG boost, below this very bus) and the bus
+	 * would wait for it forever.
+	 */
+	vio18: regulator-vio18 {
+		compatible = "regulator-fixed";
+		regulator-name = "vio18";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
 	};
 
 	/* the bootloader overwrites the size (8 GiB on this phone) */
@@ -59,6 +98,7 @@
 &i2c5 {
 	status = "okay";
 	clock-frequency = <1000000>;
+	vbus-supply = <&vio18>;
 };
 
 /* AW88261 speaker amplifier, LM3644 flash LED */
