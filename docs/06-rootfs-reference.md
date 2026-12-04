@@ -202,6 +202,7 @@ start can be shown on the phone with `systemd-analyze critical-chain`.
 | `tetris-fp-overlay` | Python (GTK 3) | shows a white circle over the sensor as a layer-shell window above the lock screen. The bright spot lights the finger for the optical sensor |
 | `tetris-screenshot` | Python | screenshot when both volume keys are pressed. Saves to `~/Pictures/Screenshots` |
 | `prismlauncher` | sh | starts Prism Launcher with a clean graphics environment (SDL on Wayland, Mesa software OpenGL with GL thread) |
+| `tetris-vulkan` | sh | runs a program with Vulkan on the Mali GPU (libhybris + `tetris-vk-compat`); Prism wrapper command for Minecraft on the GPU |
 
 ### Desktop profile (`overlay-desktop/usr/local/bin/`)
 

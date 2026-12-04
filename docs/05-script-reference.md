@@ -342,9 +342,11 @@ the phone.
 
 1. `system.img` via `scp` to the phone and to `/var/lib/lxc/android/system.img`.
 2. Copies sources to the phone: `pkgbuilds/*.sh`, the wlroots patch file, the libhybris patches,
-   `patches/modemmanager/tetris`, `rootfs/src/tetris-camera-app`, `tetris-gnss`, `tetris-fp`.
+   `patches/modemmanager/tetris`, `rootfs/src/tetris-camera-app`, `tetris-gnss`, `tetris-fp`,
+   `tetris-vk-compat`.
 3. Runs on the phone: `build-libhybris.sh`, `build-wlroots-phoc.sh`, `build-mm-plugin-tetris.sh`.
-4. Builds and installs the camera app, the GPS client and the fingerprint client with `make`.
+4. Builds and installs the camera app, the GPS client, the fingerprint client and the Vulkan
+   compat library (`/opt/tetris-vk-compat`) with `make`.
 5. `setup-nothing.sh` (unless `PHOSH=1`).
 6. `touch /etc/tetris-android/gpu-shell` and reboot.
 

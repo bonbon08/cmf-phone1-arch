@@ -1,0 +1,44 @@
+--- a/hybris/platforms/wayland/wayland_window_common.cpp	2026-12-04 17:20:42.271470281 +0100
++++ b/hybris/platforms/wayland/wayland_window_common.cpp	2026-12-04 17:22:36.823430687 +0100
+@@ -264,7 +264,12 @@
+         if ((*it) == wnb)
+             break;
+     }
+-    assert(it != m_bufList.end());
++    if (it == m_bufList.end()) {
++        /* taken out of the window by setBufferCount() while the compositor held it */
++        ++m_freeBufs; /* destroyBuffer() counts it down again */
++        destroyBuffer(wnb);
++        return;
++    }
+     HYBRIS_TRACE_BEGIN("wayland-platform", "releaseBuffer", "-%p", wnb);
+     wnb->busy = 0;
+ 
+@@ -511,11 +516,24 @@
+ int WaylandNativeWindow::setBufferCount(int cnt) {
+     TRACE("cnt:%d", cnt);
+ 
+-    if ((int)m_bufList.size() == cnt)
+-        return NO_ERROR;
+-
+     lock();
+ 
++    /*
++     * Android's swapchain sets the count and then dequeues that many buffers at once. A buffer
++     * the compositor still holds can't be dequeued until a newer one is committed, so a
++     * swapchain created again on the same window (after a resize) waited forever for the last
++     * frame's buffer. Take such buffers out of the window: releaseBuffer() destroys them when
++     * the compositor lets go, and the count is made up of buffers the client can dequeue.
++     */
++    for (std::list<WaylandNativeWindowBuffer *>::iterator f = fronted.begin();
++         f != fronted.end(); ++f)
++        m_bufList.remove(*f);
++
++    if ((int)m_bufList.size() == cnt) {
++        unlock();
++        return NO_ERROR;
++    }
++
+     if ((int)m_bufList.size() > cnt) {
+         /* Decreasing buffer count, remove from beginning. The number is fixed before the loop:
+          * comparing with the list's size as it shrinks removed the wrong number of buffers. */

@@ -21,6 +21,7 @@ used through [libhybris](https://github.com/libhybris/libhybris).
 | Boot, display, touch | ✅ | Nothing kernel 6.1 + vendor modules, Arch on `userdata`, Android stays on slot a |
 | Phosh on the GPU | ✅ | Mali-G615 through our wlroots **hwcomposer backend** (libhybris); software fallback built in |
 | GPU apps | ✅ | GTK apps render on the Mali GPU via libhybris EGL (`android_wlegl`) |
+| Vulkan on the GPU | ✅ | Mali Vulkan 1.3 via libhybris plus `tetris-vk-compat` (push descriptors, vertex divisor); Minecraft runs on it (`tetris-vulkan`). Desktop OpenGL (Zink) not yet |
 | Auto-rotation | ✅ | Touch follows the rotation |
 | Sensors | ✅ | Accelerometer, light, proximity: read straight from the SCP sensor hub (`tetris-sensors`, drop-in for iio-sensor-proxy) |
 | WLAN | ✅ | MediaTek gen4m driver |
@@ -292,14 +293,20 @@ GPU and finally the backlight in three steps from 70/80/90 °C SoC, 42/46/50 °C
 (`journalctl -u tetris-thermal`). **Firefox** gets `/usr/lib/firefox/defaults/pref/tetris-phone.js`:
 without hardware video decoding it no longer probes the ~170 `/dev/video*` nodes at every
 start (15 s → 2 s).
-**Minecraft** (Prism Launcher, e.g. the demo): `/usr/local/bin/prismlauncher` starts Prism
-without the libhybris libraries and with SDL on native Wayland, so the game renders with
-Mesa's llvmpipe (OpenGL 4.6, software). The Mali GPU can't do it: its EGL is GLES-only, its
-Vulkan lacks `VK_KHR_push_descriptor`/`VK_EXT_vertex_attribute_divisor` that Minecraft's
-Vulkan backend needs, and Zink on it fails to create a screen. Software rendering needs light
-settings: render distance 6, simulation distance 5, no smooth lighting, clouds, mipmaps or
-entity shadows, 30 FPS (with render distance 16 and "fancy" the integrated server fell 100
-ticks behind); the wrapper turns on Mesa's GL thread (`mesa_glthread`).
+**Minecraft on the GPU** (Prism Launcher, e.g. the demo): Minecraft's Vulkan backend runs on
+the Mali-G615 through the vendor driver (libhybris) and `tetris-vk-compat`
+(`rootfs/src/tetris-vk-compat`), a `libvulkan.so.1` in front of it that adds the two
+extensions the driver lacks: `VK_KHR_push_descriptor` (descriptor sets from pools per command
+buffer) and `VK_EXT_vertex_attribute_divisor` (Minecraft only uses divisor 1). It also asks
+for 4 swapchain images, and libhybris patch `0004` lets a swapchain be created again on a
+window whose last frame the compositor still holds (it hung after resizing). Set the
+instance's wrapper command to `tetris-vulkan` and `preferredGraphicsBackend:"vulkan"` in
+`options.txt`. Tested on 4 Dec: demo world at 2400x898, about 25 FPS with render distance 6,
+Java at ~50 % CPU, no rendering errors. Without the wrapper the game falls back to Mesa's
+llvmpipe (software OpenGL 4.6; needs light settings, the integrated server fell 100 ticks
+behind with render distance 16 and "fancy"; the Prism wrapper turns on `mesa_glthread`).
+Desktop OpenGL on the GPU (Zink on this Vulkan) does not work yet: Mesa's EGL loads Zink on
+Wayland only with a DRM render node, which the vendor kernel has not.
 The fingerprint unlock works with the Nothing lock screen (LockedHint, logind Unlock; the
 sensor spot is drawn above the lock screen). The screen goes off after 60 s without touch
 (Einstellungen → Telefon). Apps get `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=16384`

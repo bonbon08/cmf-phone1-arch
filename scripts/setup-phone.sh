@@ -8,6 +8,7 @@
 #   5. camera app
 #   6. GPS client (tetris-gnss)
 #   7. fingerprint client (tetris-fp)
+#   7b. Vulkan compat library for the Mali GPU (tetris-vk-compat, used by tetris-vulkan)
 #   8. the Nothing shell (nothing-wm + nothing-shell, phone layout; scripts/setup-nothing.sh)
 # then switches the GPU shell on and reboots into the Nothing shell (Phosh stays installed). Takes a while (libhybris and wlroots compile on
 # the phone) and needs internet on the phone (WLAN, or `sudo scripts/host-nat.sh up`).
@@ -33,13 +34,14 @@ scp_ "$IMG" "$PHONE:system.img"
 "$SSH" "echo '$PASS' | sudo -S -p '' install -Dm644 system.img /var/lib/lxc/android/system.img && rm system.img"
 
 echo "== sources and patches"
-"$SSH" 'rm -rf ~/libhybris-patches ~/mm-plugin-tetris ~/tetris-camera-app ~/tetris-gnss ~/tetris-fp; mkdir -p ~/libhybris-patches'
+"$SSH" 'rm -rf ~/libhybris-patches ~/mm-plugin-tetris ~/tetris-camera-app ~/tetris-gnss ~/tetris-fp ~/tetris-vk-compat; mkdir -p ~/libhybris-patches'
 scp_ "$P"/pkgbuilds/*.sh "$P/patches/wlroots/0002-hwcomposer-backend-hybris-allocator.patch" "$PHONE:"
 scp_ "$P"/patches/libhybris/*.patch "$PHONE:libhybris-patches/"
 scp_ -r "$P/patches/modemmanager/tetris" "$PHONE:mm-plugin-tetris"
 scp_ -r "$P/rootfs/src/tetris-camera-app" "$PHONE:tetris-camera-app"
 scp_ -r "$P/rootfs/src/tetris-gnss" "$PHONE:tetris-gnss"
 scp_ -r "$P/rootfs/src/tetris-fp" "$PHONE:tetris-fp"
+scp_ -r "$P/rootfs/src/tetris-vk-compat" "$PHONE:tetris-vk-compat"
 
 echo "== libhybris"
 "$SSH" "SUDOPW='$PASS' ~/build-libhybris.sh"
@@ -55,6 +57,9 @@ echo "== GPS"
 
 echo "== fingerprint"
 "$SSH" "make -C ~/tetris-fp && echo '$PASS' | sudo -S -p '' sh -c 'make -C ~/tetris-fp install && systemctl enable tetris-fp'"
+
+echo "== Vulkan compat library"
+"$SSH" "make -C ~/tetris-vk-compat && echo '$PASS' | sudo -S -p '' make -C ~/tetris-vk-compat install"
 
 if [ -z "${PHOSH:-}" ]; then
     echo "== Nothing shell"
