@@ -20,7 +20,9 @@ hooks) to mainline Linux, so that the phone can run a current mainline kernel (7
 | `drivers/mfd/mt6375.c` | MT6375 SubPMIC core (regmap over its I2C addresses, regmap-irq) |
 | `drivers/usb/typec/tcpm/tcpci_mt6375.c` | MT6375 Type-C port controller on the TCPCI core |
 | `drivers/power/supply/mt6375-charger.c` | MT6375 charger (power supply, BC1.2, OTG boost regulator) |
-| `Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml` | binding for core, TCPC and charger |
+| `drivers/iio/adc/mt6375-adc.c` | MT6375 charger ADC (IIO, one-shot conversions of 16 channels) |
+| `include/dt-bindings/iio/adc/mediatek,mt6375-adc.h` | its channel numbers for `io-channels` |
+| `Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml` | binding for core, TCPC, charger and ADC |
 | `dts/tetris-mt6375.dtsi` | MT6375 node: charger with battery data and OTG regulator, USB-C connector (linked to the HL5280) |
 | `apply-to-tree.sh` | adds the driver to a kernel tree (sources, binding, Kconfig, Makefile) |
 | `tests/check_haptic_config.py` | checks the firmware file `haptic_config.bin` against the driver's rules |
