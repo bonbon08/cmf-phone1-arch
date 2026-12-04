@@ -60,10 +60,16 @@ by `initramfs/init` right before the vendor module it replaces.
 
 ### Other rows of the README's 7.x table
 
-- **Kernel config / device tree for 7.x**: nothing started. A mainline DTS for Tetris needs the
-  MT6878 SoC basics first (no upstream support for MT6878 yet: check `arch/arm64/boot/dts/mediatek`
-  in the 7.3 tree for the closest SoC, e.g. mt8186/mt8188/mt6991). The `mainline/dts/*.dtsi`
-  snippets assume labels `&i2c3 &i2c5 &i2c6 &pio`.
+- **Kernel config / device tree for 7.x**: builds (4 Dec). `mainline/apply-to-tree.sh` on a clean
+  v7.3 (or `patches/mainline/0001-0003`), `make ARCH=arm64 LLVM=1 defconfig tetris.config`,
+  `make Image modules dtbs`. Next steps towards a boot:
+  1. a boot image from `arch/arm64/boot/Image` + `mt6878-nothing-tetris.dtb` for slot b (check
+     how LK takes the dtb: appended to the kernel or in `vendor_boot`'s dtb section), with an
+     initramfs that only shows a sign of life (simpledrm console on the bootloader framebuffer)
+  2. an MT6878 clock driver (vendor `clk-mt6878*.c` as the template, mainline's mt8188/mt8196
+     clock drivers as the model); then real clocks for I2C/UART instead of the fixed ones
+  3. PMIC regulators (MT6363/MT6369 on SPMI: mainline has mt6363 bits, check), UFS with its
+     PHY and clocks (storage for the rootfs), USB (mtu3/xhci + T-PHY)
 - **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`
   plus HBM patch 0003; a mainline DRM panel driver is a candidate once there is a display path.
 - Blocked (need blobs or a whole subsystem): GPU, display path, modem, Wi-Fi/BT, GNSS, camera,

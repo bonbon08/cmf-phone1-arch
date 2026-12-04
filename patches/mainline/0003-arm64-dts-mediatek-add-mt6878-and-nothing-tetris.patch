@@ -1,0 +1,812 @@
+diff --git a/arch/arm64/boot/dts/mediatek/Makefile b/arch/arm64/boot/dts/mediatek/Makefile
+index a86fb313b..9ed7e8715 100644
+--- a/arch/arm64/boot/dts/mediatek/Makefile
++++ b/arch/arm64/boot/dts/mediatek/Makefile
+@@ -4,6 +4,7 @@ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6755-evb.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6779-evb.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-evb.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt6878-nothing-tetris.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6797-evb.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6797-x20-dev.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
+diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
+new file mode 100644
+index 000000000..c97824b0b
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
+@@ -0,0 +1,68 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/*
++ * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
++ *
++ * What mainline 7.3 can drive on this phone with our ports: pins, the I2C buses, and on
++ * them the MT6375 SubPMIC (core, Type-C, charger, ADC, gauge), the touch controller, the
++ * haptic driver, the flash LED, the USB-C audio switch and the speaker amplifier.
++ * Not described yet: display, GPU, UFS storage (needs its clocks and PHY), USB, PMIC
++ * regulators (MT6363/MT6369), modem, Wi-Fi/BT, audio. The bootloader passes the memory
++ * size and the reserved memory; the console is the framebuffer the bootloader leaves on
++ * (no UART on the phone's connectors).
++ */
++/dts-v1/;
++
++#include "mt6878.dtsi"
++#include "tetris-mt6375.dtsi"
++#include "tetris-hl5280-audioswitch.dtsi"
++#include "tetris-aw88261-speaker.dtsi"
++#include "tetris-rt6010-haptic.dtsi"
++#include "tetris-lm3644-flash.dtsi"
++#include "tetris-ft3519-touch.dtsi"
++
++/ {
++	model = "Nothing CMF Phone 1";
++	compatible = "nothing,tetris", "mediatek,mt6878";
++
++	aliases {
++		serial0 = &uart0;
++	};
++
++	chosen {
++		stdout-path = "serial0:921600n8";
++	};
++
++	/* the bootloader overwrites the size (8 GiB on this phone) */
++	memory@40000000 {
++		device_type = "memory";
++		reg = <0 0x40000000 0 0x40000000>;
++	};
++};
++
++&uart0 {
++	status = "okay";
++};
++
++/* haptic driver */
++&i2c0 {
++	status = "okay";
++	clock-frequency = <400000>;
++};
++
++/* HL5280 USB-C audio switch */
++&i2c3 {
++	status = "okay";
++	clock-frequency = <400000>;
++};
++
++/* MT6375 SubPMIC */
++&i2c5 {
++	status = "okay";
++	clock-frequency = <1000000>;
++};
++
++/* AW88261 speaker amplifier, LM3644 flash LED */
++&i2c6 {
++	status = "okay";
++	clock-frequency = <400000>;
++};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
+new file mode 100644
+index 000000000..ca543b4eb
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
+@@ -0,0 +1,387 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/*
++ * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
++ * CMF Phone 1 (Tetris).
++ *
++ * Mainline has the MT6878 pin controller (pinctrl-mt6878.c) and its I2C compatible, but
++ * no clock driver yet. The clocks are fixed-rate here, at the rates the vendor kernel
++ * reports (clk_summary): 26 MHz for the UARTs, 124.8 MHz for the I2C controllers ("i3c"
++ * wrappers), 156 MHz for the peripheral DMA. Their gates stay as the bootloader left
++ * them; boot with clk_ignore_unused until there is a clock driver.
++ *
++ * Addresses, interrupts and the CPU layout are those of the vendor device tree
++ * (kernel_device_modules mt6878.dts). The bootloader (LK) adds the reserved memory
++ * ("mblock-*": TEE, modem, SCP, ...) and the memory size to whatever device tree it boots.
++ */
++
++#include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/interrupt-controller/irq.h>
++#include <dt-bindings/gpio/gpio.h>
++
++/ {
++	compatible = "mediatek,mt6878";
++	interrupt-parent = <&gic>;
++	#address-cells = <2>;
++	#size-cells = <2>;
++
++	cpus {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		cpu0: cpu@0 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a55";
++			reg = <0x000>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <267>;
++		};
++
++		cpu1: cpu@100 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a55";
++			reg = <0x100>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <267>;
++		};
++
++		cpu2: cpu@200 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a55";
++			reg = <0x200>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <267>;
++		};
++
++		cpu3: cpu@300 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a55";
++			reg = <0x300>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <267>;
++		};
++
++		cpu4: cpu@400 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a78";
++			reg = <0x400>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <1024>;
++		};
++
++		cpu5: cpu@500 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a78";
++			reg = <0x500>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <1024>;
++		};
++
++		cpu6: cpu@600 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a78";
++			reg = <0x600>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <1024>;
++		};
++
++		cpu7: cpu@700 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a78";
++			reg = <0x700>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <1024>;
++		};
++
++		cpu-map {
++			cluster0 {
++				core0 {
++					cpu = <&cpu0>;
++				};
++				core1 {
++					cpu = <&cpu1>;
++				};
++				core2 {
++					cpu = <&cpu2>;
++				};
++				core3 {
++					cpu = <&cpu3>;
++				};
++				core4 {
++					cpu = <&cpu4>;
++				};
++				core5 {
++					cpu = <&cpu5>;
++				};
++				core6 {
++					cpu = <&cpu6>;
++				};
++				core7 {
++					cpu = <&cpu7>;
++				};
++			};
++		};
++	};
++
++	clk26m: oscillator-26m {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <26000000>;
++		clock-output-names = "clk26m";
++	};
++
++	/* until there is an MT6878 clock driver: the rates the bootloader set */
++	i2c_clk: i2c-clock {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <124800000>;
++		clock-output-names = "i2c";
++	};
++
++	dma_clk: dma-clock {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <156000000>;
++		clock-output-names = "peri_dma";
++	};
++
++	psci {
++		compatible = "arm,psci-1.0";
++		method = "smc";
++	};
++
++	timer {
++		compatible = "arm,armv8-timer";
++		interrupts = <GIC_PPI 13 IRQ_TYPE_LEVEL_HIGH 0>,
++			     <GIC_PPI 14 IRQ_TYPE_LEVEL_HIGH 0>,
++			     <GIC_PPI 11 IRQ_TYPE_LEVEL_HIGH 0>,
++			     <GIC_PPI 10 IRQ_TYPE_LEVEL_HIGH 0>;
++	};
++
++	soc {
++		compatible = "simple-bus";
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++
++		gic: interrupt-controller@c000000 {
++			compatible = "arm,gic-v3";
++			#interrupt-cells = <4>;
++			#redistributor-regions = <1>;
++			interrupt-parent = <&gic>;
++			interrupt-controller;
++			reg = <0 0x0c000000 0 0x40000>,		/* distributor */
++			      <0 0x0c040000 0 0x200000>;	/* redistributors */
++			interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_HIGH 0>;
++
++			ppi-partitions {
++				ppi_cluster0: interrupt-partition-0 {
++					affinity = <&cpu0 &cpu1 &cpu2 &cpu3>;
++				};
++
++				ppi_cluster1: interrupt-partition-1 {
++					affinity = <&cpu4 &cpu5 &cpu6 &cpu7>;
++				};
++			};
++		};
++
++		pio: pinctrl@10005000 {
++			compatible = "mediatek,mt6878-pinctrl";
++			reg = <0 0x10005000 0 0x1000>,
++			      <0 0x11d10000 0 0x1000>,
++			      <0 0x11d30000 0 0x1000>,
++			      <0 0x11d40000 0 0x1000>,
++			      <0 0x11d50000 0 0x1000>,
++			      <0 0x11d60000 0 0x1000>,
++			      <0 0x11e20000 0 0x1000>,
++			      <0 0x11e30000 0 0x1000>,
++			      <0 0x11eb0000 0 0x1000>,
++			      <0 0x11ec0000 0 0x1000>,
++			      <0 0x11ce0000 0 0x1000>,
++			      <0 0x11de0000 0 0x1000>,
++			      <0 0x11e60000 0 0x1000>,
++			      <0 0x1c01e000 0 0x1000>;
++			reg-names = "base", "bl", "bm", "br", "bl1", "br1", "lm", "lt", "rm", "rt",
++				    "eint-e", "eint-s", "eint-w", "eint-c";
++			gpio-controller;
++			#gpio-cells = <2>;
++			gpio-ranges = <&pio 0 0 216>;
++			interrupt-controller;
++			interrupts = <GIC_SPI 239 IRQ_TYPE_LEVEL_HIGH 0>;
++			#interrupt-cells = <2>;
++		};
++
++		uart0: serial@11001000 {
++			compatible = "mediatek,mt6577-uart";
++			reg = <0 0x11001000 0 0x1000>;
++			interrupts = <GIC_SPI 397 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&clk26m>, <&clk26m>;
++			clock-names = "baud", "bus";
++			status = "disabled";
++		};
++
++		uart1: serial@11002000 {
++			compatible = "mediatek,mt6577-uart";
++			reg = <0 0x11002000 0 0x1000>;
++			interrupts = <GIC_SPI 398 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&clk26m>, <&clk26m>;
++			clock-names = "baud", "bus";
++			status = "disabled";
++		};
++
++		i2c0: i2c@11c20000 {
++			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
++			reg = <0 0x11c20000 0 0x1000>, <0 0x11300200 0 0x80>;
++			interrupts = <GIC_SPI 400 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&i2c_clk>, <&dma_clk>;
++			clock-names = "main", "dma";
++			clock-div = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		i2c1: i2c@11c21000 {
++			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
++			reg = <0 0x11c21000 0 0x1000>, <0 0x11300280 0 0x80>;
++			interrupts = <GIC_SPI 401 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&i2c_clk>, <&dma_clk>;
++			clock-names = "main", "dma";
++			clock-div = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		i2c2: i2c@11c22000 {
++			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
++			reg = <0 0x11c22000 0 0x1000>, <0 0x11300300 0 0x100>;
++			interrupts = <GIC_SPI 402 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&i2c_clk>, <&dma_clk>;
++			clock-names = "main", "dma";
++			clock-div = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		i2c3: i2c@11e00000 {
++			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
++			reg = <0 0x11e00000 0 0x1000>, <0 0x11300400 0 0x80>;
++			interrupts = <GIC_SPI 403 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&i2c_clk>, <&dma_clk>;
++			clock-names = "main", "dma";
++			clock-div = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		i2c4: i2c@11c23000 {
++			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
++			reg = <0 0x11c23000 0 0x1000>, <0 0x11300480 0 0x100>;
++			interrupts = <GIC_SPI 404 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&i2c_clk>, <&dma_clk>;
++			clock-names = "main", "dma";
++			clock-div = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		i2c5: i2c@11280000 {
++			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
++			reg = <0 0x11280000 0 0x1000>, <0 0x11300580 0 0x80>;
++			interrupts = <GIC_SPI 405 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&i2c_clk>, <&dma_clk>;
++			clock-names = "main", "dma";
++			clock-div = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		i2c6: i2c@11e01000 {
++			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
++			reg = <0 0x11e01000 0 0x1000>, <0 0x11300600 0 0x80>;
++			interrupts = <GIC_SPI 406 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&i2c_clk>, <&dma_clk>;
++			clock-names = "main", "dma";
++			clock-div = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		i2c7: i2c@11e02000 {
++			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
++			reg = <0 0x11e02000 0 0x1000>, <0 0x11300680 0 0x100>;
++			interrupts = <GIC_SPI 407 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&i2c_clk>, <&dma_clk>;
++			clock-names = "main", "dma";
++			clock-div = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		i2c8: i2c@11e03000 {
++			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
++			reg = <0 0x11e03000 0 0x1000>, <0 0x11300780 0 0x100>;
++			interrupts = <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&i2c_clk>, <&dma_clk>;
++			clock-names = "main", "dma";
++			clock-div = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		i2c9: i2c@11c24000 {
++			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
++			reg = <0 0x11c24000 0 0x1000>, <0 0x11300880 0 0x100>;
++			interrupts = <GIC_SPI 409 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&i2c_clk>, <&dma_clk>;
++			clock-names = "main", "dma";
++			clock-div = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		i2c10: i2c@11d70000 {
++			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
++			reg = <0 0x11d70000 0 0x1000>, <0 0x11300980 0 0x80>;
++			interrupts = <GIC_SPI 410 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&i2c_clk>, <&dma_clk>;
++			clock-names = "main", "dma";
++			clock-div = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		i2c11: i2c@11d71000 {
++			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
++			reg = <0 0x11d71000 0 0x1000>, <0 0x11300a00 0 0x80>;
++			interrupts = <GIC_SPI 411 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&i2c_clk>, <&dma_clk>;
++			clock-names = "main", "dma";
++			clock-div = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		i2c12: i2c@11d72000 {
++			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
++			reg = <0 0x11d72000 0 0x1000>, <0 0x11300a80 0 0x80>;
++			interrupts = <GIC_SPI 412 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&i2c_clk>, <&dma_clk>;
++			clock-names = "main", "dma";
++			clock-div = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/mediatek/tetris-aw88261-speaker.dtsi b/arch/arm64/boot/dts/mediatek/tetris-aw88261-speaker.dtsi
+new file mode 100644
+index 000000000..18a1a5a6c
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/tetris-aw88261-speaker.dtsi
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * CMF Phone 1 (Tetris): speaker amplifier on I2C6, for the mainline aw88261 driver
++ * (sound/soc/codecs/aw88261.c). No port is needed: the chip the vendor tree calls
++ * "awinic,aw882xx_smartpa" answers with chip id 0x2113 (AW88261_CHIP_ID).
++ *
++ * firmware-name points at the vendor's ACF file, which passes mainline's checks and has a
++ * default block for the AW88261 on channel 0 (profile "Music"); check it with
++ * mainline/tests/check_aw88261_acf.py. Copy it from /vendor/firmware to /lib/firmware.
++ *
++ * The vendor node has no reset pin and no supply; its irq-gpio (GPIO 41) is not used by
++ * the mainline driver. The DAI is linked into the sound card of the MT6878 AFE, which has
++ * no mainline driver yet.
++ */
++
++&i2c6 {
++	speaker-amp@34 {
++		compatible = "awinic,aw88261";
++		reg = <0x34>;
++		#sound-dai-cells = <0>;
++		firmware-name = "aw882xx_acf.bin";
++		awinic,audio-channel = <0>;
++		sound-name-prefix = "Speaker";
++	};
++};
+diff --git a/arch/arm64/boot/dts/mediatek/tetris-ft3519-touch.dtsi b/arch/arm64/boot/dts/mediatek/tetris-ft3519-touch.dtsi
+new file mode 100644
+index 000000000..c58ba48fe
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/tetris-ft3519-touch.dtsi
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * CMF Phone 1 (Tetris): FocalTech FT3519 touch controller on I2C2, for
++ * mainline/drivers/input/touchscreen/focaltech-ft3519.c. Values from the vendor device
++ * tree (focaltech@38): interrupt EINT 7 falling, reset GPIO 6 (low active), touch DVDD
++ * switched by GPIO 69, 1080x2400. The vendor's vdd-supply is a PMIC LDO that mainline has
++ * no regulator for yet; the bootloader leaves it on.
++ */
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/interrupt-controller/irq.h>
++
++&i2c2 {
++	status = "okay";
++	clock-frequency = <400000>;
++
++	touchscreen@38 {
++		compatible = "focaltech,ft3519";
++		reg = <0x38>;
++		interrupts-extended = <&pio 7 IRQ_TYPE_EDGE_FALLING>;
++		reset-gpios = <&pio 6 GPIO_ACTIVE_LOW>;
++		dvdd-gpios = <&pio 69 GPIO_ACTIVE_HIGH>;
++		focaltech,display-coords = <0 0 1080 2400>;
++	};
++};
+diff --git a/arch/arm64/boot/dts/mediatek/tetris-hl5280-audioswitch.dtsi b/arch/arm64/boot/dts/mediatek/tetris-hl5280-audioswitch.dtsi
+new file mode 100644
+index 000000000..9cca13d87
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/tetris-hl5280-audioswitch.dtsi
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * CMF Phone 1 (Tetris): USB-C audio switch on I2C3, for the mainline fsa4480 driver
++ * (drivers/usb/typec/mux/fsa4480.c). No driver of its own is needed: the HL5280 has
++ * the FSA4480 register map (0x04 switch enable, 0x05 select, 0x08-0x10 slow turn-on
++ * and delays, 0x12 function enable, 0x1e reset), and its device id 0x49 passes the
++ * driver's check (any value but 0). The vendor tree uses "mediatek,hl5280-audioswitch"
++ * and the MediaTek driver drivers/misc/mediatek/hl5280.
++ *
++ * The node has no interrupt and no supply in the vendor tree either.
++ *
++ * The port is linked to the Type-C connector of the MT6375 TCPC (tetris-mt6375.dtsi),
++ * which sends the audio accessory mode and the orientation to this switch.
++ */
++
++&i2c3 {
++	typec-mux@42 {
++		compatible = "fcs,fsa4480";
++		reg = <0x42>;
++		mode-switch;
++		orientation-switch;
++
++		port {
++			hl5280_sbu: endpoint {
++				remote-endpoint = <&typec_sbu>;
++			};
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/mediatek/tetris-lm3644-flash.dtsi b/arch/arm64/boot/dts/mediatek/tetris-lm3644-flash.dtsi
+new file mode 100644
+index 000000000..d518cbba9
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/tetris-lm3644-flash.dtsi
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * CMF Phone 1 (Tetris): flash LED driver on I2C6, for the mainline driver
++ * (drivers/leds/flash/leds-lm3644.c). The vendor tree uses the compatible
++ * "mediatek,lm3644", pinctrl states hwen-high/-low and hwen-high1/-low1 for the
++ * enable pins, and flash@0/flash@1 child nodes.
++ *
++ * gpio 155 and 151 are the enable pins (the vendor driver sets both together).
++ * The name comes out as white:flash; Phosh's torch looks for *:torch, so a
++ * label = "white:torch" keeps it working there.
++ */
++#include <dt-bindings/leds/common.h>
++
++&i2c6 {
++	flash-led@63 {
++		compatible = "ti,lm3644";
++		reg = <0x63>;
++		enable-gpios = <&pio 155 GPIO_ACTIVE_HIGH>, <&pio 151 GPIO_ACTIVE_HIGH>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		led@0 {
++			reg = <0>;
++			label = "white:torch";
++			function = LED_FUNCTION_FLASH;
++			color = <LED_COLOR_ID_WHITE>;
++			led-max-microamp = <200000>;
++			flash-max-microamp = <1500000>;
++			flash-max-timeout-us = <400000>;
++		};
++
++		led@1 {
++			reg = <1>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/mediatek/tetris-mt6375.dtsi b/arch/arm64/boot/dts/mediatek/tetris-mt6375.dtsi
+new file mode 100644
+index 000000000..8550238bb
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/tetris-mt6375.dtsi
+@@ -0,0 +1,128 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * CMF Phone 1 (Tetris): MT6375 SubPMIC on I2C5, for the mainline-style drivers in
++ * mainline/drivers/mfd/mt6375.c (core) and mainline/drivers/usb/typec/tcpm/tcpci_mt6375.c
++ * (Type-C port controller on the TCPCI core).
++ *
++ * The vendor tree uses the same compatibles; its TCPC node carries the vendor PD stack's
++ * properties (tcpc,*, wd,* water detection, pd-data), which mainline describes with a
++ * usb-c-connector instead. Interrupt numbers are the vendor's (dt-bindings/mfd/mt6375.h):
++ * 120 pd_evt. The core's own interrupt is EINT 15, level low.
++ *
++ * PD: sink 5 V only for now; higher voltages need the charge pump (SC8541) and the fast
++ * charging logic of the vendor framework. VBUS as source (OTG) is the charger's boost.
++ *
++ * Charger (mainline/drivers/power/supply/mt6375-charger.c): the charge limits come from
++ * the battery node, the values the vendor tree sets (CV 4.49 V, 2 A, end of charge at
++ * 500 mA); the vendor tree also sets MIVR 4.4 V, 14.5 V VBUS OVP, a 10 h timer and IR
++ * compensation 32 mV / 16.7 mOhm, which the driver programs itself. The OTG boost keeps
++ * the voltage the bootloader left (5.4 V on this phone) unless constrained here.
++ *
++ * ADC (mainline/drivers/iio/adc/mt6375-adc.c): VBUS, VSYS, VBAT, IBUS, IBAT, die and
++ * battery NTC temperature for the charger and the gauge (io-channels = <&mt6375_adc N>).
++ *
++ * Gauge (mainline/drivers/power/supply/mt6375-gauge.c): coulomb counting with OCV, rest and
++ * end-of-charge anchors. The OCV table is the vendor's 25 C battery profile
++ * (battery0-profile-t1, Qmax 5142 mAh) in 5 % steps; the internal resistance its 50 %
++ * value. The sense resistor is the vendor's r-fg-value 2 (20 mOhm), car-tune 1.0.
++ */
++#include <dt-bindings/iio/adc/mediatek,mt6375-adc.h>
++#include <dt-bindings/interrupt-controller/irq.h>
++#include <dt-bindings/usb/pd.h>
++
++/ {
++	battery: battery {
++		compatible = "simple-battery";
++		constant-charge-voltage-max-microvolt = <4490000>;
++		constant-charge-current-max-microamp = <2000000>;
++		charge-term-current-microamp = <500000>;
++		charge-full-design-microamp-hours = <5000000>;
++		voltage-min-design-microvolt = <3400000>;
++		factory-internal-resistance-micro-ohms = <135000>;
++		ocv-capacity-celsius = <25>;
++		ocv-capacity-table-0 = <4479400 100>, <4424222 95>, <4376075 90>, <4320801 85>,
++				       <4258927 80>, <4195209 75>, <4133646 70>, <4076165 65>,
++				       <4023513 60>, <3956658 55>, <3905850 50>, <3872353 45>,
++				       <3845262 40>, <3822816 35>, <3804244 30>, <3777511 25>,
++				       <3752912 20>, <3723957 15>, <3698266 10>, <3652551 5>,
++				       <2933400 0>;
++	};
++};
++
++&i2c5 {
++	pmic@34 {
++		compatible = "mediatek,mt6375";
++		reg = <0x34>;
++		interrupts-extended = <&pio 15 IRQ_TYPE_LEVEL_LOW>;
++		interrupt-controller;
++		#interrupt-cells = <1>;
++		wakeup-source;
++
++		mt6375_adc: adc {
++			compatible = "mediatek,mt6375-adc";
++			#io-channel-cells = <1>;
++		};
++
++		gauge {
++			compatible = "mediatek,mt6375-gauge";
++			io-channels = <&mt6375_adc MT6375_ADC_VBAT>;
++			io-channel-names = "vbat";
++			monitored-battery = <&battery>;
++		};
++
++		chg {
++			compatible = "mediatek,mt6375-chg";
++			interrupts = <0>, <1>, <31>, <8>, <11>, <23>;
++			interrupt-names = "fl_pwr_rdy", "fl_detach", "fl_bc12_dn",
++					  "fl_vbus_ov", "fl_chg_tout", "fl_wdt";
++			monitored-battery = <&battery>;
++
++			otg_vbus: usb-otg-vbus {
++				regulator-name = "mt6375-otg-vbus";
++				regulator-min-microvolt = <5000000>;
++				regulator-max-microvolt = <5400000>;
++				regulator-min-microamp = <500000>;
++				regulator-max-microamp = <2400000>;
++			};
++		};
++
++		tcpc {
++			compatible = "mediatek,mt6375-tcpc";
++			vbus-supply = <&otg_vbus>;
++			interrupts = <120>;
++			interrupt-names = "pd_evt";
++
++			connector {
++				compatible = "usb-c-connector";
++				label = "USB-C";
++				data-role = "dual";
++				power-role = "dual";
++				try-power-role = "sink";
++				source-pdos = <PDO_FIXED(5000, 1500, PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP |
++								 PDO_FIXED_USB_COMM)>;
++				sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP |
++							       PDO_FIXED_USB_COMM)>;
++				op-sink-microwatt = <15000000>;
++
++				ports {
++					#address-cells = <1>;
++					#size-cells = <0>;
++
++					port@0 {
++						reg = <0>;
++						typec_hs: endpoint {
++							/* remote-endpoint = <&usb_hs_role_switch>; (mtu3, no mainline node yet) */
++						};
++					};
++
++					port@2 {
++						reg = <2>;
++						typec_sbu: endpoint {
++							remote-endpoint = <&hl5280_sbu>;
++						};
++					};
++				};
++			};
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/mediatek/tetris-rt6010-haptic.dtsi b/arch/arm64/boot/dts/mediatek/tetris-rt6010-haptic.dtsi
+new file mode 100644
+index 000000000..369e5c96b
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/tetris-rt6010-haptic.dtsi
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * CMF Phone 1 (Tetris): RT6010 haptic driver on I2C0, for the mainline driver
++ * (drivers/input/misc/rt6010-haptic.c). The vendor tree uses the compatible
++ * "ics,haptic_rt" and the properties gpio-en / gpio-irq instead.
++ *
++ * gpio 74 powers and resets the chip. The vendor driver also drives gpio 9
++ * (the IRQ pin) during reset. The mainline driver does not use that pin.
++ */
++
++&i2c0 {
++	haptic@5f {
++		compatible = "richtek,rt6010";
++		reg = <0x5f>;
++		enable-gpios = <&pio 74 GPIO_ACTIVE_HIGH>;
++	};
++};
+diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
+new file mode 100644
+index 000000000..72ad5ec60
+--- /dev/null
++++ b/arch/arm64/configs/tetris.config
+@@ -0,0 +1,32 @@
++# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
++#   make ARCH=arm64 LLVM=1 defconfig tetris.config
++CONFIG_ARCH_MEDIATEK=y
++CONFIG_PINCTRL_MT6878=y
++CONFIG_I2C_MT65XX=y
++CONFIG_SERIAL_8250=y
++CONFIG_SERIAL_8250_CONSOLE=y
++CONFIG_SERIAL_8250_MT6577=y
++# the bootloader's framebuffer is the only console
++CONFIG_DRM=y
++CONFIG_DRM_SIMPLEDRM=y
++# no MT6878 clock driver yet: keep what the bootloader enabled
++CONFIG_CMDLINE="clk_ignore_unused pd_ignore_unused"
++# our ports
++CONFIG_MFD_MT6375=y
++CONFIG_TYPEC=y
++CONFIG_TYPEC_TCPM=y
++CONFIG_TYPEC_TCPCI=y
++CONFIG_TYPEC_TCPCI_MT6375=m
++CONFIG_REGULATOR=y
++CONFIG_CHARGER_MT6375=m
++CONFIG_IIO=y
++CONFIG_MEDIATEK_MT6375_ADC=m
++CONFIG_BATTERY_MT6375=m
++CONFIG_INPUT_MISC=y
++CONFIG_INPUT_RT6010_HAPTIC=m
++CONFIG_INPUT_TOUCHSCREEN=y
++CONFIG_TOUCHSCREEN_FT3519=m
++CONFIG_LEDS_CLASS_FLASH=y
++CONFIG_LEDS_LM3644=m
++CONFIG_TYPEC_MUX_FSA4480=m
++CONFIG_SND_SOC_AW88261=m

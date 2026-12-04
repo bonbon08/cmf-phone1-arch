@@ -1,0 +1,3894 @@
+diff --git a/MAINTAINERS b/MAINTAINERS
+index 782389bd5..ebd5f5a14 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -23450,6 +23450,11 @@ F:	include/linux/rhashtable.h
+ F:	lib/rhashtable.c
+ F:	lib/test_rhashtable.c
+ 
++RICHTEK RT6010 HAPTIC DRIVER
++S:	Maintained
++F:	Documentation/devicetree/bindings/input/richtek,rt6010-haptic.yaml
++F:	drivers/input/misc/rt6010-haptic.c
++
+ RICOH R5C592 MEMORYSTICK DRIVER
+ M:	Maxim Levitsky <maximlevitsky@gmail.com>
+ S:	Maintained
+diff --git a/drivers/iio/adc/Kconfig b/drivers/iio/adc/Kconfig
+index 415e519ad..e1bba087e 100644
+--- a/drivers/iio/adc/Kconfig
++++ b/drivers/iio/adc/Kconfig
+@@ -1221,6 +1221,16 @@ config MEDIATEK_MT6360_ADC
+ 	  is used in smartphones and tablets and supports a 11 channel
+ 	  general purpose ADC.
+ 
++config MEDIATEK_MT6375_ADC
++	tristate "MediaTek MT6375 ADC"
++	depends on MFD_MT6375
++	help
++	  Say Y or M for the charger ADC of the MediaTek MT6375 SubPMIC
++	  (VBUS, VSYS, VBAT, IBUS, IBAT, temperatures).
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called mt6375-adc.
++
+ config MEDIATEK_MT6370_ADC
+ 	tristate "MediaTek MT6370 ADC driver"
+ 	depends on MFD_MT6370
+diff --git a/drivers/iio/adc/Makefile b/drivers/iio/adc/Makefile
+index dcec0abb0..be56f8ed7 100644
+--- a/drivers/iio/adc/Makefile
++++ b/drivers/iio/adc/Makefile
+@@ -105,6 +105,7 @@ obj-$(CONFIG_MEDIATEK_MT6323_AUXADC) += mt6323-auxadc.o
+ obj-$(CONFIG_MEDIATEK_MT6359_AUXADC) += mt6359-auxadc.o
+ obj-$(CONFIG_MEDIATEK_MT6360_ADC) += mt6360-adc.o
+ obj-$(CONFIG_MEDIATEK_MT6370_ADC) += mt6370-adc.o
++obj-$(CONFIG_MEDIATEK_MT6375_ADC) += mt6375-adc.o
+ obj-$(CONFIG_MEDIATEK_MT6577_AUXADC) += mt6577_auxadc.o
+ obj-$(CONFIG_MEN_Z188_ADC) += men_z188_adc.o
+ obj-$(CONFIG_MESON_SARADC) += meson_saradc.o
+diff --git a/drivers/iio/adc/mt6375-adc.c b/drivers/iio/adc/mt6375-adc.c
+new file mode 100644
+index 000000000..93c03325c
+--- /dev/null
++++ b/drivers/iio/adc/mt6375-adc.c
+@@ -0,0 +1,254 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6375 charger ADC (CMF Phone 1 / Tetris).
++ *
++ * Mainline-style port of the vendor drivers/iio/adc/mt6375-adc.c, built like mainline's
++ * mt6370-adc.c: a cell of the MT6375 core (mainline/drivers/mfd/mt6375.c) on its regmap.
++ * A read starts a one-shot conversion of the channel, waits for it and reads the 16-bit
++ * result. Scales are in IIO units (mV, mA, milli degrees C); the vendor driver reports
++ * uV and uA.
++ *
++ * Left out: the triggered buffer (nothing in the vendor tree uses it) and the gauge's
++ * FGCIC1 channel, which the gauge converts itself.
++ */
++
++#include <linux/bits.h>
++#include <linux/bitfield.h>
++#include <linux/delay.h>
++#include <linux/iio/iio.h>
++#include <linux/kernel.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/sysfs.h>
++
++#include <dt-bindings/iio/adc/mediatek,mt6375-adc.h>
++
++#define MT6375_REG_ADC_VBATMON	0x19C	/* result of the VBATMON channel */
++#define MT6375_REG_ADC_CFG1	0x1A4
++#define MT6375_REG_ADC_CFG3	0x1A6
++#define MT6375_REG_ADC_CHEN	0x1A7	/* two bytes: continuous conversion per channel */
++#define MT6375_REG_ADC_CH1	0x1AA	/* results from channel 1 on, two bytes each */
++
++#define MT6375_ADCEN_MASK	BIT(7)
++#define MT6375_ZCVEN_MASK	BIT(6)
++#define MT6375_ONESHOT_MASK	GENMASK(7, 4)
++
++/* the vendor waits two conversions, then polls the one-shot field until it clears */
++#define MT6375_ADC_CONV_US	(2200 * 2)
++#define MT6375_ADC_POLL_US	100
++#define MT6375_ADC_TIMEOUT_US	1000
++
++struct mt6375_adc {
++	struct device *dev;
++	struct regmap *regmap;
++	/* one conversion at a time: all channels share the one-shot selector */
++	struct mutex lock;
++};
++
++static int mt6375_adc_read_channel(struct mt6375_adc *adc, unsigned int chan, int *val)
++{
++	unsigned int addr, regval;
++	__be16 raw;
++	int ret;
++
++	mutex_lock(&adc->lock);
++	ret = regmap_write(adc->regmap, MT6375_REG_ADC_CFG3,
++			   FIELD_PREP(MT6375_ONESHOT_MASK, chan));
++	if (ret)
++		goto out;
++
++	usleep_range(MT6375_ADC_CONV_US, MT6375_ADC_CONV_US * 3 / 2);
++
++	ret = regmap_read_poll_timeout(adc->regmap, MT6375_REG_ADC_CFG3, regval,
++				       !(regval & MT6375_ONESHOT_MASK), MT6375_ADC_POLL_US,
++				       MT6375_ADC_TIMEOUT_US);
++	if (ret) {
++		dev_err(adc->dev, "channel %u: conversion timed out\n", chan);
++		goto out;
++	}
++
++	if (chan == MT6375_ADC_VBATMON)
++		addr = MT6375_REG_ADC_VBATMON;
++	else
++		addr = MT6375_REG_ADC_CH1 + (chan - 1) * sizeof(raw);
++
++	ret = regmap_raw_read(adc->regmap, addr, &raw, sizeof(raw));
++	if (ret)
++		goto out;
++
++	*val = be16_to_cpu(raw);
++	ret = IIO_VAL_INT;
++out:
++	mutex_unlock(&adc->lock);
++	return ret;
++}
++
++/* LSB of each channel in uV or uA, as in the vendor driver */
++static int mt6375_adc_lsb(unsigned int chan)
++{
++	switch (chan) {
++	case MT6375_ADC_VBATMON:
++	case MT6375_ADC_VSYS:
++	case MT6375_ADC_VBAT:
++	case MT6375_ADC_VREFTS:
++	case MT6375_ADC_TS:
++		return 1250;
++	case MT6375_ADC_CHGVIN:
++		return 6250;
++	case MT6375_ADC_PDVBUS:
++		return 25000;
++	default:
++		return 2500;
++	}
++}
++
++static int mt6375_adc_read_raw(struct iio_dev *indio_dev, struct iio_chan_spec const *chan,
++			       int *val, int *val2, long mask)
++{
++	struct mt6375_adc *adc = iio_priv(indio_dev);
++
++	switch (mask) {
++	case IIO_CHAN_INFO_RAW:
++		return mt6375_adc_read_channel(adc, chan->channel, val);
++	case IIO_CHAN_INFO_SCALE:
++		if (chan->type == IIO_TEMP) {
++			/* 1 degree C per LSB */
++			*val = 1000;
++			return IIO_VAL_INT;
++		}
++		*val = mt6375_adc_lsb(chan->channel);
++		*val2 = 1000;
++		return IIO_VAL_FRACTIONAL;
++	case IIO_CHAN_INFO_OFFSET:
++		*val = -56;
++		return IIO_VAL_INT;
++	default:
++		return -EINVAL;
++	}
++}
++
++static const char * const mt6375_adc_labels[MT6375_ADC_MAX] = {
++	[MT6375_ADC_VBATMON]	= "vbatmon",
++	[MT6375_ADC_CHGVIN]	= "chgvin",
++	[MT6375_ADC_USBDP]	= "usbdp",
++	[MT6375_ADC_VSYS]	= "vsys",
++	[MT6375_ADC_VBAT]	= "vbat",
++	[MT6375_ADC_IBUS]	= "ibus",
++	[MT6375_ADC_IBAT]	= "ibat",
++	[MT6375_ADC_USBDM]	= "usbdm",
++	[MT6375_ADC_TEMPJC]	= "temp_jc",
++	[MT6375_ADC_VREFTS]	= "vrefts",
++	[MT6375_ADC_TS]		= "ts",
++	[MT6375_ADC_PDVBUS]	= "pdvbus",
++	[MT6375_ADC_CC1]	= "cc1",
++	[MT6375_ADC_CC2]	= "cc2",
++	[MT6375_ADC_SBU1]	= "sbu1",
++	[MT6375_ADC_SBU2]	= "sbu2",
++};
++
++static int mt6375_adc_read_label(struct iio_dev *indio_dev, struct iio_chan_spec const *chan,
++				 char *label)
++{
++	return sysfs_emit(label, "%s\n", mt6375_adc_labels[chan->channel]);
++}
++
++static const struct iio_info mt6375_adc_info = {
++	.read_raw = mt6375_adc_read_raw,
++	.read_label = mt6375_adc_read_label,
++};
++
++#define MT6375_ADC_CHAN(_idx, _type, _extra) {			\
++	.type = _type,						\
++	.channel = MT6375_ADC_##_idx,				\
++	.scan_index = MT6375_ADC_##_idx,			\
++	.datasheet_name = #_idx,				\
++	.indexed = 1,						\
++	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |		\
++			      BIT(IIO_CHAN_INFO_SCALE) | _extra,	\
++}
++
++static const struct iio_chan_spec mt6375_adc_channels[] = {
++	MT6375_ADC_CHAN(VBATMON, IIO_VOLTAGE, 0),
++	MT6375_ADC_CHAN(CHGVIN, IIO_VOLTAGE, 0),
++	MT6375_ADC_CHAN(USBDP, IIO_VOLTAGE, 0),
++	MT6375_ADC_CHAN(VSYS, IIO_VOLTAGE, 0),
++	MT6375_ADC_CHAN(VBAT, IIO_VOLTAGE, 0),
++	MT6375_ADC_CHAN(IBUS, IIO_CURRENT, 0),
++	MT6375_ADC_CHAN(IBAT, IIO_CURRENT, 0),
++	MT6375_ADC_CHAN(USBDM, IIO_VOLTAGE, 0),
++	MT6375_ADC_CHAN(TEMPJC, IIO_TEMP, BIT(IIO_CHAN_INFO_OFFSET)),
++	MT6375_ADC_CHAN(VREFTS, IIO_VOLTAGE, 0),
++	MT6375_ADC_CHAN(TS, IIO_VOLTAGE, 0),
++	MT6375_ADC_CHAN(PDVBUS, IIO_VOLTAGE, 0),
++	MT6375_ADC_CHAN(CC1, IIO_VOLTAGE, 0),
++	MT6375_ADC_CHAN(CC2, IIO_VOLTAGE, 0),
++	MT6375_ADC_CHAN(SBU1, IIO_VOLTAGE, 0),
++	MT6375_ADC_CHAN(SBU2, IIO_VOLTAGE, 0),
++};
++
++static int mt6375_adc_reset(struct mt6375_adc *adc)
++{
++	const __be16 none = 0;
++	int ret;
++
++	/* ADC on, zero-current voltage sampling off, no continuous channels */
++	ret = regmap_update_bits(adc->regmap, MT6375_REG_ADC_CFG1,
++				 MT6375_ADCEN_MASK | MT6375_ZCVEN_MASK, MT6375_ADCEN_MASK);
++	if (ret)
++		return ret;
++
++	return regmap_raw_write(adc->regmap, MT6375_REG_ADC_CHEN, &none, sizeof(none));
++}
++
++static int mt6375_adc_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct iio_dev *indio_dev;
++	struct mt6375_adc *adc;
++	int ret;
++
++	indio_dev = devm_iio_device_alloc(dev, sizeof(*adc));
++	if (!indio_dev)
++		return -ENOMEM;
++
++	adc = iio_priv(indio_dev);
++	adc->dev = dev;
++	adc->regmap = dev_get_regmap(dev->parent, NULL);
++	if (!adc->regmap)
++		return dev_err_probe(dev, -ENODEV, "no regmap from the MT6375 core\n");
++
++	mutex_init(&adc->lock);
++
++	ret = mt6375_adc_reset(adc);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot set up the ADC\n");
++
++	indio_dev->name = "mt6375-adc";
++	indio_dev->info = &mt6375_adc_info;
++	indio_dev->modes = INDIO_DIRECT_MODE;
++	indio_dev->channels = mt6375_adc_channels;
++	indio_dev->num_channels = ARRAY_SIZE(mt6375_adc_channels);
++
++	return devm_iio_device_register(dev, indio_dev);
++}
++
++static const struct of_device_id mt6375_adc_of_match[] = {
++	{ .compatible = "mediatek,mt6375-adc" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6375_adc_of_match);
++
++static struct platform_driver mt6375_adc_driver = {
++	.driver = {
++		.name = "mt6375-adc",
++		.of_match_table = mt6375_adc_of_match,
++	},
++	.probe = mt6375_adc_probe,
++};
++module_platform_driver(mt6375_adc_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6375 charger ADC");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/input/misc/Kconfig b/drivers/input/misc/Kconfig
+index 169768e3d..f8085120b 100644
+--- a/drivers/input/misc/Kconfig
++++ b/drivers/input/misc/Kconfig
+@@ -963,6 +963,19 @@ config INPUT_DRV2667_HAPTICS
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called drv2667-haptics.
+ 
++config INPUT_RT6010_HAPTIC
++	tristate "RT6010 haptic driver (LRA actuator)"
++	depends on I2C
++	select INPUT_FF_MEMLESS
++	help
++	  Say Y or M if your device has an RT6010 haptic driver with an
++	  LRA vibration motor, such as the CMF Phone 1. The motor is
++	  exposed as a force-feedback device (FF_RUMBLE). The chip
++	  configuration is read from the firmware file haptic_config.bin.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called rt6010-haptic.
++
+ config INPUT_HISI_POWERKEY
+ 	tristate "Hisilicon PMIC ONKEY support"
+ 	depends on ARCH_HISI || COMPILE_TEST
+diff --git a/drivers/input/misc/Makefile b/drivers/input/misc/Makefile
+index 1339619f0..7fd7acc7b 100644
+--- a/drivers/input/misc/Makefile
++++ b/drivers/input/misc/Makefile
+@@ -75,6 +75,7 @@ obj-$(CONFIG_INPUT_QNAP_MCU)		+= qnap-mcu-input.o
+ obj-$(CONFIG_INPUT_RAVE_SP_PWRBUTTON)	+= rave-sp-pwrbutton.o
+ obj-$(CONFIG_INPUT_RB532_BUTTON)	+= rb532_button.o
+ obj-$(CONFIG_INPUT_REGULATOR_HAPTIC)	+= regulator-haptic.o
++obj-$(CONFIG_INPUT_RT6010_HAPTIC)	+= rt6010-haptic.o
+ obj-$(CONFIG_INPUT_RETU_PWRBUTTON)	+= retu-pwrbutton.o
+ obj-$(CONFIG_INPUT_RT5120_PWRKEY)	+= rt5120-pwrkey.o
+ obj-$(CONFIG_INPUT_AXP20X_PEK)		+= axp20x-pek.o
+diff --git a/drivers/input/misc/rt6010-haptic.c b/drivers/input/misc/rt6010-haptic.c
+new file mode 100644
+index 000000000..865e00e68
+--- /dev/null
++++ b/drivers/input/misc/rt6010-haptic.c
+@@ -0,0 +1,559 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Driver for the RT6010 haptic driver (LRA actuator, ICSense / Richtek) in the
++ * CMF Phone 1 (Tetris). Mainline port of the vendor driver that Nothing ships in
++ * drivers/misc/haptic (haptic_drv.c, rt6010.c), reduced to what vibration needs:
++ *
++ *  - I2C probe, reset through the enable GPIO, chip id check
++ *  - EFUSE trim (same register sequence as the vendor code)
++ *  - chip configuration from firmware "haptic_config.bin" (waveform, RAM layout,
++ *    gain, boost voltage, pre-f0), written to the chip's RAM
++ *  - RAM playback of waveform 0 at a fixed amplitude, as the vendor
++ *    "activate" path does, exposed as an input force-feedback device (FF_RUMBLE)
++ *
++ * Not ported (vendor-only, not needed for vibration): debugfs/procfs, BEMF and
++ * F0 tracking, the richtap streaming interface, stream/track play modes, the
++ * ADC offset readout, Android hardware_info registration, the framebuffer notifier.
++ *
++ * The vendor driver registers a LED class device "vibrator_nt" with a magic
++ * "activate = 101" value. This driver replaces that interface with input
++ * force-feedback; the magic value stays internal.
++ */
++
++#include <linux/delay.h>
++#include <linux/firmware.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/input.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/regmap.h>
++#include <linux/version.h>
++#include <linux/workqueue.h>
++
++#define RT6010_NAME			"rt6010-haptic"
++#define RT6010_FW_NAME			"haptic_config.bin"
++#define RT6010_MAX_RAM_SIZE		1536
++#define RT6010_EFS_RETRY		3
++#define RT6010_EFS_BYTES		4
++
++/* Register map (rt6010.h of the vendor driver) */
++#define RT6010_REG_DEV_ID		0x00
++#define RT6010_REG_SOFT_RESET		0x02
++#define RT6010_REG_RAM_CFG		0x07
++#define RT6010_REG_RAM_ADDR_L		0x08
++#define RT6010_REG_RAM_ADDR_H		0x09
++#define RT6010_REG_RAM_DATA		0x0A
++#define RT6010_REG_PLAY_MODE		0x11
++#define RT6010_REG_PLAY_CTRL		0x12
++#define RT6010_REG_WAVE_BASE_ADDR_L	0x1C
++#define RT6010_REG_WAVE_BASE_ADDR_H	0x1D
++#define RT6010_REG_LIST_BASE_ADDR_L	0x1E
++#define RT6010_REG_LIST_BASE_ADDR_H	0x1F
++#define RT6010_REG_GAIN_CFG		0x20
++#define RT6010_REG_BEMF_CFG1		0x50
++#define RT6010_REG_BEMF_CFG2		0x51
++#define RT6010_REG_BOOST_CFG1		0x55
++#define RT6010_REG_BOOST_CFG2		0x56
++#define RT6010_REG_BOOST_CFG3		0x57
++#define RT6010_REG_BOOST_CFG4		0x58
++#define RT6010_REG_BOOST_CFG5		0x59
++#define RT6010_REG_PA_CFG1		0x5A
++#define RT6010_REG_PA_CFG2		0x5B
++#define RT6010_REG_PMU_CFG2		0x5C
++#define RT6010_REG_PMU_CFG3		0x5E
++#define RT6010_REG_PMU_CFG4		0x5F
++#define RT6010_REG_OSC_CFG1		0x60
++#define RT6010_REG_EFS_RD_DATA		0x67
++#define RT6010_REG_EFS_ADDR_INDEX	0x68
++#define RT6010_REG_EFS_MODE_CTRL	0x69
++#define RT6010_REG_LRA_F0_CFG1		0x2D
++#define RT6010_REG_LRA_F0_CFG2		0x2E
++#define RT6010_REG_TRIM_EXT_2A		0x2A
++#define RT6010_REG_MAX			0xFF
++
++#define RT6010_PLAY_MODE_RAM		0x01
++#define RT6010_PLAY_GO			0x01
++#define RT6010_PLAY_STOP		0x00
++#define RT6010_EFS_READ			BIT(1)
++
++/* EFUSE layout: each field's offset is also its bit shift in the 32-bit word */
++#define RT6010_EFS_BIAS_1P2V_OFFSET	0x00
++#define RT6010_EFS_BIAS_I_OFFSET	0x04
++#define RT6010_EFS_PMU_LDO_OFFSET	0x08
++#define RT6010_EFS_OSC_LDO_OFFSET	0x09
++#define RT6010_EFS_OSC_OFFSET		0x0A
++#define RT6010_EFS_VERSION_OFFSET	0x1E
++#define RT6010_EFS_BIAS_1P2V_MASK	0x0000000F
++#define RT6010_EFS_BIAS_I_MASK		0x000000F0
++#define RT6010_EFS_PMU_LDO_MASK		0x00000100
++#define RT6010_EFS_OSC_LDO_MASK		0x00000200
++#define RT6010_EFS_OSC_MASK		0x0003FC00
++#define RT6010_EFS_VERSION_MASK		0xC0000000
++
++/* Playlist entry for the vendor "activate" path: RAM play, waveform 0, amplitude 0x7F */
++static const u8 rt6010_playlist[6] = { 0x01, 0x00, 0x7F, 0x00, 0x00, 0x00 };
++
++/* Firmware file "haptic_config.bin": little-endian u32 header, then waveform bytes */
++struct rt6010_config_hdr {
++	__le32 chip_id;
++	__le32 reg_size;
++	__le32 ram_size;
++	__le32 f0;
++	__le32 list_base_addr;
++	__le32 wave_base_addr;
++	__le32 fifo_ae;
++	__le32 fifo_af;
++	__le32 boost_mode;
++	__le32 gain;
++	__le32 boost_vol;
++	__le32 waveform_size;
++	u8 waveform[];
++} __packed;
++
++struct rt6010_haptic {
++	struct i2c_client *client;
++	struct device *dev;
++	struct regmap *regmap;
++	struct gpio_desc *enable;
++	struct input_dev *input;
++	struct work_struct config_work;
++	struct work_struct play_work;
++	struct mutex lock;	/* serialises register sequences and the ready flag */
++	bool ready;
++	bool want_play;		/* set from the effect callback, applied in play_work */
++	u32 chip_id;
++	u32 list_base;
++	u32 wave_base;
++};
++
++static const struct regmap_config rt6010_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = RT6010_REG_MAX,
++};
++
++static void rt6010_hw_reset(struct rt6010_haptic *h)
++{
++	gpiod_set_value_cansleep(h->enable, 0);
++	usleep_range(1000, 2000);
++	gpiod_set_value_cansleep(h->enable, 1);
++	usleep_range(1000, 2000);
++}
++
++/* Reads one EFUSE byte; the vendor driver retries the same way */
++static int rt6010_efuse_read(struct rt6010_haptic *h, u8 index, u8 *data)
++{
++	unsigned int val;
++	int i, ret;
++
++	ret = regmap_write(h->regmap, RT6010_REG_EFS_ADDR_INDEX, index);
++	if (ret)
++		return ret;
++	ret = regmap_write(h->regmap, RT6010_REG_EFS_MODE_CTRL, RT6010_EFS_READ);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < RT6010_EFS_RETRY; i++) {
++		usleep_range(10, 20);
++		ret = regmap_read(h->regmap, RT6010_REG_EFS_MODE_CTRL, &val);
++		if (ret)
++			return ret;
++		if (!(val & RT6010_EFS_READ)) {
++			ret = regmap_read(h->regmap, RT6010_REG_EFS_RD_DATA, &val);
++			if (ret)
++				return ret;
++			*data = val;
++			return 0;
++		}
++	}
++	return -ETIMEDOUT;
++}
++
++/* Trim sequence of rt6010_apply_trim() in the vendor driver */
++static int rt6010_apply_trim(struct rt6010_haptic *h)
++{
++	u32 efs = 0, val;
++	u8 byte;
++	int i, ret;
++
++	ret = regmap_write(h->regmap, RT6010_REG_SOFT_RESET, 0x01);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < RT6010_EFS_BYTES; i++) {
++		ret = rt6010_efuse_read(h, i, &byte);
++		if (ret)
++			return ret;
++		efs |= (u32)byte << (8 * i);
++	}
++
++	ret = regmap_read(h->regmap, RT6010_REG_PMU_CFG3, &val);
++	if (ret)
++		return ret;
++	val &= 0x4F;
++	val |= ((efs & RT6010_EFS_OSC_LDO_MASK) >> RT6010_EFS_OSC_LDO_OFFSET) << 7;
++	val |= ((efs & RT6010_EFS_PMU_LDO_MASK) >> RT6010_EFS_PMU_LDO_OFFSET) << 4;
++	ret = regmap_write(h->regmap, RT6010_REG_PMU_CFG3, val);
++	if (ret)
++		return ret;
++
++	val = ((efs & RT6010_EFS_BIAS_1P2V_MASK) >> RT6010_EFS_BIAS_1P2V_OFFSET) << 4;
++	val |= (efs & RT6010_EFS_BIAS_I_MASK) >> RT6010_EFS_BIAS_I_OFFSET;
++	ret = regmap_write(h->regmap, RT6010_REG_PMU_CFG4, val);
++	if (ret)
++		return ret;
++
++	val = ((efs & RT6010_EFS_OSC_MASK) >> RT6010_EFS_OSC_OFFSET) ^ 0x80;
++	ret = regmap_write(h->regmap, RT6010_REG_OSC_CFG1, val);
++	if (ret)
++		return ret;
++
++	/* BEMF_CFG2 is written twice, 0x03 then 0x01, as in the vendor code */
++	ret = regmap_write(h->regmap, RT6010_REG_BEMF_CFG2, 0x03);
++	if (ret)
++		return ret;
++	ret = regmap_write(h->regmap, RT6010_REG_BEMF_CFG2, 0x01);
++	if (ret)
++		return ret;
++
++	ret = regmap_write(h->regmap, RT6010_REG_BOOST_CFG1, 0x01);
++	if (ret)
++		return ret;
++	ret = regmap_write(h->regmap, RT6010_REG_BOOST_CFG2, 0x05);
++	if (ret)
++		return ret;
++	ret = regmap_write(h->regmap, RT6010_REG_BOOST_CFG3, 0x0A);
++	if (ret)
++		return ret;
++
++	/* Register values depend on the EFUSE version, as in the vendor code */
++	if (((efs & RT6010_EFS_VERSION_MASK) >> RT6010_EFS_VERSION_OFFSET) == 0x01) {
++		ret = regmap_write(h->regmap, RT6010_REG_TRIM_EXT_2A, 0x0F);
++		if (ret)
++			return ret;
++		ret = regmap_write(h->regmap, RT6010_REG_BEMF_CFG1, 0x00);
++		if (ret)
++			return ret;
++		ret = regmap_write(h->regmap, RT6010_REG_BOOST_CFG4, 0x50);
++	} else {
++		ret = regmap_write(h->regmap, RT6010_REG_TRIM_EXT_2A, 0x0B);
++		if (ret)
++			return ret;
++		ret = regmap_write(h->regmap, RT6010_REG_BEMF_CFG1, 0x06);
++		if (ret)
++			return ret;
++		ret = regmap_write(h->regmap, RT6010_REG_BOOST_CFG4, 0x58);
++	}
++	if (ret)
++		return ret;
++
++	ret = regmap_write(h->regmap, RT6010_REG_BOOST_CFG5, 0x1C);
++	if (ret)
++		return ret;
++	ret = regmap_write(h->regmap, RT6010_REG_PA_CFG1, 0x2C);
++	if (ret)
++		return ret;
++	ret = regmap_write(h->regmap, RT6010_REG_PA_CFG2, 0x03);
++	if (ret)
++		return ret;
++	return regmap_write(h->regmap, RT6010_REG_PMU_CFG2, 0x1C);
++}
++
++static int rt6010_write_addr(struct rt6010_haptic *h, u32 addr)
++{
++	int ret = regmap_write(h->regmap, RT6010_REG_RAM_ADDR_H, addr >> 8);
++
++	if (ret)
++		return ret;
++	return regmap_write(h->regmap, RT6010_REG_RAM_ADDR_L, addr & 0xFF);
++}
++
++static int rt6010_write_ram(struct rt6010_haptic *h, u32 addr, const u8 *data, u32 len)
++{
++	int ret = rt6010_write_addr(h, addr);
++
++	if (ret)
++		return ret;
++	return regmap_raw_write(h->regmap, RT6010_REG_RAM_DATA, data, len);
++}
++
++/* Applies the firmware configuration; the vendor private_init sequence without the f0 tracking */
++static int rt6010_apply_config(struct rt6010_haptic *h, const struct firmware *fw)
++{
++	const struct rt6010_config_hdr *cfg = (const void *)fw->data;
++	u32 wave_len, list_base, wave_base, val;
++	int ret;
++
++	if (fw->size < sizeof(*cfg))
++		return -EINVAL;
++
++	if (le32_to_cpu(cfg->chip_id) != h->chip_id) {
++		dev_err(h->dev, "firmware is for chip 0x%x, device is 0x%x\n",
++			le32_to_cpu(cfg->chip_id), h->chip_id);
++		return -EINVAL;
++	}
++
++	wave_len = le32_to_cpu(cfg->waveform_size);
++	if (fw->size < sizeof(*cfg) + wave_len)
++		return -EINVAL;
++
++	list_base = le32_to_cpu(cfg->list_base_addr);
++	wave_base = le32_to_cpu(cfg->wave_base_addr);
++	if (wave_base > RT6010_MAX_RAM_SIZE || list_base >= wave_base)
++		return -EINVAL;
++	if (wave_len > RT6010_MAX_RAM_SIZE - wave_base)
++		return -EINVAL;
++
++	ret = regmap_write(h->regmap, RT6010_REG_RAM_CFG, 0x08);
++	if (ret)
++		return ret;
++
++	ret = regmap_write(h->regmap, RT6010_REG_LIST_BASE_ADDR_H, list_base >> 8);
++	if (ret)
++		return ret;
++	ret = regmap_write(h->regmap, RT6010_REG_LIST_BASE_ADDR_L, list_base & 0xFF);
++	if (ret)
++		return ret;
++	ret = regmap_write(h->regmap, RT6010_REG_WAVE_BASE_ADDR_H, wave_base >> 8);
++	if (ret)
++		return ret;
++	ret = regmap_write(h->regmap, RT6010_REG_WAVE_BASE_ADDR_L, wave_base & 0xFF);
++	if (ret)
++		return ret;
++	h->list_base = list_base;
++	h->wave_base = wave_base;
++
++	/* Boot voltage: low nibble of BOOST_CFG3, the high nibble keeps its trim */
++	ret = regmap_read(h->regmap, RT6010_REG_BOOST_CFG3, &val);
++	if (ret)
++		return ret;
++	val = (le32_to_cpu(cfg->boost_vol) & 0x0F) | (val & 0xF0);
++	ret = regmap_write(h->regmap, RT6010_REG_BOOST_CFG3, val);
++	if (ret)
++		return ret;
++
++	ret = regmap_write(h->regmap, RT6010_REG_GAIN_CFG, le32_to_cpu(cfg->gain));
++	if (ret)
++		return ret;
++
++	/* Pre-trim resonance frequency; the vendor code converts it with 1920000 / f0 */
++	val = le32_to_cpu(cfg->f0);
++	ret = regmap_write(h->regmap, RT6010_REG_LRA_F0_CFG2, (val & 0x3F00) >> 8);
++	if (ret)
++		return ret;
++	ret = regmap_write(h->regmap, RT6010_REG_LRA_F0_CFG1, val & 0xFF);
++	if (ret)
++		return ret;
++
++	return rt6010_write_ram(h, wave_base, cfg->waveform, wave_len);
++}
++
++/* Runs in process context: firmware read and chip bring-up */
++static void rt6010_config_work(struct work_struct *work)
++{
++	struct rt6010_haptic *h = container_of(work, struct rt6010_haptic, config_work);
++	const struct firmware *fw;
++	unsigned int id;
++	int ret;
++
++	ret = request_firmware(&fw, RT6010_FW_NAME, h->dev);
++	if (ret) {
++		dev_err(h->dev, "cannot load %s: %d\n", RT6010_FW_NAME, ret);
++		return;
++	}
++
++	mutex_lock(&h->lock);
++	ret = regmap_read(h->regmap, RT6010_REG_DEV_ID, &id);
++	if (ret) {
++		dev_err(h->dev, "chip id read failed: %d\n", ret);
++		goto out;
++	}
++	h->chip_id = id;
++
++	ret = rt6010_apply_trim(h);
++	if (ret) {
++		dev_err(h->dev, "trim failed: %d\n", ret);
++		goto out;
++	}
++	ret = rt6010_apply_config(h, fw);
++	if (ret) {
++		dev_err(h->dev, "configuration failed: %d\n", ret);
++		goto out;
++	}
++	h->ready = true;
++	dev_info(h->dev, "RT6010 chip 0x%x ready\n", h->chip_id);
++out:
++	mutex_unlock(&h->lock);
++	release_firmware(fw);
++}
++
++/* Starts the vendor "activate" sequence: playlist, RAM mode, GO */
++static int rt6010_start(struct rt6010_haptic *h)
++{
++	int ret;
++
++	ret = rt6010_write_ram(h, h->list_base, rt6010_playlist, sizeof(rt6010_playlist));
++	if (ret)
++		return ret;
++	ret = regmap_write(h->regmap, RT6010_REG_PLAY_MODE, RT6010_PLAY_MODE_RAM);
++	if (ret)
++		return ret;
++	return regmap_write(h->regmap, RT6010_REG_PLAY_CTRL, RT6010_PLAY_GO);
++}
++
++static int rt6010_stop(struct rt6010_haptic *h)
++{
++	return regmap_write(h->regmap, RT6010_REG_PLAY_CTRL, RT6010_PLAY_STOP);
++}
++
++/* Runs in process context: the I2C access may sleep */
++static void rt6010_play_work(struct work_struct *work)
++{
++	struct rt6010_haptic *h = container_of(work, struct rt6010_haptic, play_work);
++	bool want;
++
++	mutex_lock(&h->lock);
++	want = h->want_play;
++	if (h->ready) {
++		if (want)
++			rt6010_start(h);
++		else
++			rt6010_stop(h);
++	}
++	mutex_unlock(&h->lock);
++}
++
++/*
++ * Force-feedback effects are memoryless: the input core calls us with a non-zero
++ * magnitude to start and with zero to stop, and handles the replay length itself.
++ * The callback may run with a spinlock held, so it only records the request.
++ * The strength is ignored, as in the vendor driver, which plays a fixed amplitude.
++ */
++static int rt6010_play_effect(struct input_dev *dev, void *data, struct ff_effect *effect)
++{
++	struct rt6010_haptic *h = input_get_drvdata(dev);
++
++	h->want_play = effect->u.rumble.strong_magnitude | effect->u.rumble.weak_magnitude;
++	schedule_work(&h->play_work);
++	return 0;
++}
++
++static int rt6010_init_input(struct rt6010_haptic *h, const char *name)
++{
++	struct input_dev *input;
++	int ret;
++
++	input = devm_input_allocate_device(h->dev);
++	if (!input)
++		return -ENOMEM;
++
++	input->name = name;
++	input->id.bustype = BUS_I2C;
++	input_set_drvdata(input, h);
++	__set_bit(FF_RUMBLE, input->ffbit);
++
++	ret = input_ff_create_memless(input, NULL, rt6010_play_effect);
++	if (ret)
++		return ret;
++
++	ret = input_register_device(input);
++	if (ret)
++		return ret;
++
++	h->input = input;
++	return 0;
++}
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
++static int rt6010_probe(struct i2c_client *client)
++#else
++/* Linux 6.1 and older (the vendor kernel of the phone) pass the id table entry too */
++static int rt6010_probe(struct i2c_client *client, const struct i2c_device_id *id)
++#endif
++{
++	struct rt6010_haptic *h;
++	int ret;
++
++	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
++		return -EIO;
++
++	h = devm_kzalloc(&client->dev, sizeof(*h), GFP_KERNEL);
++	if (!h)
++		return -ENOMEM;
++
++	h->client = client;
++	h->dev = &client->dev;
++	i2c_set_clientdata(client, h);
++	mutex_init(&h->lock);
++	INIT_WORK(&h->config_work, rt6010_config_work);
++	INIT_WORK(&h->play_work, rt6010_play_work);
++
++	h->regmap = devm_regmap_init_i2c(client, &rt6010_regmap_config);
++	if (IS_ERR(h->regmap))
++		return PTR_ERR(h->regmap);
++
++	h->enable = devm_gpiod_get_optional(&client->dev, "enable", GPIOD_OUT_LOW);
++	if (IS_ERR(h->enable))
++		return dev_err_probe(&client->dev, PTR_ERR(h->enable), "no enable GPIO\n");
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0)
++	if (!h->enable) {
++		/* Vendor device tree names the same pin "gpio-en" (devm_gpiod_get_from_of_node is gone since 6.3) */
++		h->enable = devm_gpiod_get_from_of_node(&client->dev, client->dev.of_node,
++							"gpio-en", 0, GPIOD_OUT_LOW, "rt6010-en");
++		if (IS_ERR(h->enable))
++			return dev_err_probe(&client->dev, PTR_ERR(h->enable), "no enable GPIO\n");
++	}
++#endif
++
++	rt6010_hw_reset(h);
++
++	ret = rt6010_init_input(h, "rt6010-haptic");
++	if (ret)
++		return dev_err_probe(&client->dev, ret, "input device failed\n");
++
++	/* Firmware is loaded from a work item, so probe does not wait for it */
++	schedule_work(&h->config_work);
++	return 0;
++}
++
++static void rt6010_remove(struct i2c_client *client)
++{
++	struct rt6010_haptic *h = i2c_get_clientdata(client);
++
++	cancel_work_sync(&h->config_work);
++	cancel_work_sync(&h->play_work);
++	mutex_lock(&h->lock);
++	if (h->ready)
++		rt6010_stop(h);
++	mutex_unlock(&h->lock);
++}
++
++static const struct of_device_id rt6010_of_match[] = {
++	{ .compatible = "richtek,rt6010" },
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0)
++	{ .compatible = "ics,haptic_rt" },	/* vendor device tree (kernel 6.1) */
++#endif
++	{ }
++};
++MODULE_DEVICE_TABLE(of, rt6010_of_match);
++
++static const struct i2c_device_id rt6010_id[] = {
++	{ "rt6010-haptic" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, rt6010_id);
++
++static struct i2c_driver rt6010_driver = {
++	.driver = {
++		.name = RT6010_NAME,
++		.of_match_table = rt6010_of_match,
++	},
++	.probe = rt6010_probe,
++	.remove = rt6010_remove,
++	.id_table = rt6010_id,
++};
++module_i2c_driver(rt6010_driver);
++
++MODULE_DESCRIPTION("RT6010 haptic driver for LRA actuators (CMF Phone 1)");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
+index 9b9ae8ac3..179244b70 100644
+--- a/drivers/input/touchscreen/Kconfig
++++ b/drivers/input/touchscreen/Kconfig
+@@ -791,6 +791,17 @@ config TOUCHSCREEN_PENMOUNT
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called penmount.
+ 
++config TOUCHSCREEN_FT3519
++	tristate "FocalTech FT3519 touchscreen"
++	depends on I2C
++	help
++	  Say Y or M if your device has a FocalTech FT3519 touch
++	  controller, such as the CMF Phone 1 (multitouch, the spot of
++	  the fingerprint sensor, double-tap to wake).
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called focaltech-ft3519.
++
+ config TOUCHSCREEN_EDT_FT5X06
+ 	tristate "EDT FocalTech FT5x06 I2C Touchscreen support"
+ 	depends on I2C
+diff --git a/drivers/input/touchscreen/Makefile b/drivers/input/touchscreen/Makefile
+index bfd9de833..47bbf8824 100644
+--- a/drivers/input/touchscreen/Makefile
++++ b/drivers/input/touchscreen/Makefile
+@@ -33,6 +33,7 @@ obj-$(CONFIG_TOUCHSCREEN_DA9034)	+= da9034-ts.o
+ obj-$(CONFIG_TOUCHSCREEN_DA9052)	+= da9052_tsi.o
+ obj-$(CONFIG_TOUCHSCREEN_DYNAPRO)	+= dynapro.o
+ obj-$(CONFIG_TOUCHSCREEN_EDT_FT5X06)	+= edt-ft5x06.o
++obj-$(CONFIG_TOUCHSCREEN_FT3519)	+= focaltech-ft3519.o
+ obj-$(CONFIG_TOUCHSCREEN_HAMPSHIRE)	+= hampshire.o
+ obj-$(CONFIG_TOUCHSCREEN_HYCON_HY46XX)	+= hycon-hy46xx.o
+ obj-$(CONFIG_TOUCHSCREEN_GUNZE)		+= gunze.o
+diff --git a/drivers/input/touchscreen/focaltech-ft3519.c b/drivers/input/touchscreen/focaltech-ft3519.c
+new file mode 100644
+index 000000000..d0964617f
+--- /dev/null
++++ b/drivers/input/touchscreen/focaltech-ft3519.c
+@@ -0,0 +1,725 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * FocalTech FT3519 touch controller (CMF Phone 1 / Tetris), basic multitouch.
++ *
++ * Mainline-style port of the basic read path of the vendor driver
++ * drivers/input/touchscreen/FT3519 (focaltech_core.c, focaltech_i2c.c): the
++ * touch report at register 0x01 (two header bytes, then six bytes per point),
++ * reported as Linux multitouch slots, the fingerprint (FOD) spot, and screen off with
++ * double-tap to wake. Left out on purpose: the other gestures, pen, proximity, firmware
++ * flashing and the factory tests of the vendor driver.
++ *
++ * Like the RT6010 port, it claims the chip at boot: the initramfs loads it right
++ * before the vendor focaltech_tp.ko, so the vendor driver finds the device taken.
++ */
++
++#include <linux/delay.h>
++#include <linux/workqueue.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/input.h>
++#include <linux/input/mt.h>
++#include <linux/interrupt.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/uaccess.h>
++#include <linux/of.h>
++#include <linux/regulator/consumer.h>
++#include <linux/version.h>
++
++#define FT_NAME			"focaltech-ft3519"
++#define FT_MAX_POINTS		10
++#define FT_REG_TOUCH		0x01
++#define FT_REG_CHIP_ID		0xA3
++#define FT_REG_FOD_EN		0xCF	/* fingerprint mode: 0x03 on, 0 off (vendor focaltech_common.h) */
++#define FT_REG_FOD_VALUE	0x03
++#define FT_FOD_DISABLE		0
++#define FT_FOD_ENABLE		1
++#define FT_FOD_UNLOCK		2
++#define FT_REG_FOD_INFO		0xE1	/* finger on the sensor spot, vendor fts_read_fod_info() */
++#define FT_FOD_INFO_LEN		9
++#define FT_FOD_INFO_ID		0x26
++#define FT_KEY_GESTURE_FOD	0xF9	/* the key code the vendor driver reports */
++#define FT_REG_POWER_MODE	0xA5
++#define FT_POWER_MODE_SLEEP	0x03
++#define FT_REG_GESTURE_EN	0xD0	/* gesture mode, the chip's mode with the screen off */
++#define FT_REG_GESTURE_OUT	0xD3	/* gesture id, then the point count */
++#define FT_GESTURE_DOUBLETAP	0x24
++
++/*
++ * The Goodix fingerprint driver learns about a finger on the spot through the vendor
++ * notifier module touchpanel_event_notify (FINGER_DOWN/UP to its HAL). It is taken at
++ * run time, so the driver has no hard dependency on it and builds without it.
++ */
++enum { FT_TP_FPEVENT_UP, FT_TP_FPEVENT_DOWN };
++struct ft_tp_coordinate {
++	int x;
++	int y;
++};
++int touchpanel_event_call_notifier(unsigned long val, void *data);
++
++/*
++ * Screen on and off come from the vendor display notifier (module mtk_disp_notify, values
++ * from its mtk_disp_notify.h), taken at run time like the one above. Without it (mainline)
++ * the controller simply stays awake with the screen off.
++ */
++#define FT_DISP_EARLY_EVENT_BLANK	0x00
++#define FT_DISP_EVENT_BLANK		0x01
++#define FT_DISP_BLANK_UNBLANK		0
++#define FT_DISP_BLANK_POWERDOWN		1
++int mtk_disp_notifier_register(const char *source, struct notifier_block *nb);
++int mtk_disp_notifier_unregister(struct notifier_block *nb);
++#define FT_TOUCH_LEN		(2 + 6 * FT_MAX_POINTS)
++#define FT_EVENT_DOWN		0
++#define FT_EVENT_UP		1
++#define FT_EVENT_CONTACT	2
++
++struct ft_point {
++	u8 id;
++	u8 event;
++	u16 x;
++	u16 y;
++};
++
++struct ft3519 {
++	struct i2c_client *client;
++	struct device *dev;
++	struct input_dev *input;
++	struct regulator *vdd;
++	struct gpio_desc *reset;
++	struct gpio_desc *dvdd;
++	u32 max_x;
++	u32 max_y;
++	struct mutex lock;	/* serialises I2C access and the FOD state (IRQ thread, procfs) */
++	int fod_state;		/* what /proc/touchpanel/fod_mode last set */
++	struct proc_dir_entry *proc_dir;
++	bool fp_down;		/* the chip's FOD info: finger on the spot */
++	bool fp_down_report;	/* what was last reported */
++	u16 fp_x, fp_y;
++	int (*tp_notify)(unsigned long val, void *data);
++	struct input_dev *gesture_input;	/* KEY_WAKEUP for double-tap, a keyboard to the compositor */
++	bool double_tap;	/* /proc/touchpanel/double_tap_enable */
++	bool suspended;		/* screen off */
++	bool asleep;		/* suspended in sleep mode (IRQ off), not in gesture mode */
++	bool irq_wake;
++	struct notifier_block disp_nb;
++	int (*disp_unregister)(struct notifier_block *nb);
++	struct work_struct resume_work;
++};
++
++/* The chip answers a read after writing the register address */
++static int ft_read(struct ft3519 *ft, u8 reg, u8 *buf, u16 len)
++{
++	struct i2c_msg msgs[2] = {
++		{ .addr = ft->client->addr, .flags = 0, .len = 1, .buf = &reg },
++		{ .addr = ft->client->addr, .flags = I2C_M_RD, .len = len, .buf = buf },
++	};
++	int ret;
++
++	ret = i2c_transfer(ft->client->adapter, msgs, ARRAY_SIZE(msgs));
++	return ret == ARRAY_SIZE(msgs) ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int ft_read_report(struct ft3519 *ft, u8 *buf)
++{
++	return ft_read(ft, FT_REG_TOUCH, buf, FT_TOUCH_LEN);
++}
++
++/* Like the vendor driver: with the mode on, read the FOD info after every report */
++static void ft_read_fod(struct ft3519 *ft)
++{
++	u8 en, val[FT_FOD_INFO_LEN];
++
++	if (ft->fod_state == FT_FOD_DISABLE)
++		return;
++	if (ft_read(ft, FT_REG_FOD_EN, &en, 1) || en != FT_REG_FOD_VALUE)
++		return;
++	if (ft_read(ft, FT_REG_FOD_INFO, val, sizeof(val)) || val[1] != FT_FOD_INFO_ID)
++		return;
++	if (val[8] == 0)
++		ft->fp_down = true;
++	else if (val[8] == 1)
++		ft->fp_down = false;
++	ft->fp_x = (val[4] << 8) | val[5];
++	ft->fp_y = (val[6] << 8) | val[7];
++}
++
++/* Reports a change of the finger on the spot: key event and the fingerprint notifier */
++static void ft_report_fod(struct ft3519 *ft)
++{
++	struct ft_tp_coordinate c = { .x = ft->fp_x, .y = ft->fp_y };
++
++	if (ft->fp_down == ft->fp_down_report)
++		return;
++	ft->fp_down_report = ft->fp_down;
++	input_report_key(ft->input, FT_KEY_GESTURE_FOD, ft->fp_down);
++	input_sync(ft->input);
++	if (!ft->tp_notify)
++		ft->tp_notify = symbol_get(touchpanel_event_call_notifier);
++	if (ft->tp_notify)
++		ft->tp_notify(ft->fp_down ? FT_TP_FPEVENT_DOWN : FT_TP_FPEVENT_UP, &c);
++}
++
++/* In gesture mode (screen off), like the vendor fts_gesture_readdata() */
++static void ft_read_gesture(struct ft3519 *ft)
++{
++	u8 en, g[2];
++
++	if (ft_read(ft, FT_REG_GESTURE_EN, &en, 1) || en != 1)
++		return;
++	if (ft_read(ft, FT_REG_GESTURE_OUT, g, sizeof(g)))
++		return;
++	dev_dbg(ft->dev, "gesture 0x%02x\n", g[0]);
++	if (g[0] != FT_GESTURE_DOUBLETAP || !ft->double_tap)
++		return;
++	input_report_key(ft->gesture_input, KEY_WAKEUP, 1);
++	input_sync(ft->gesture_input);
++	input_report_key(ft->gesture_input, KEY_WAKEUP, 0);
++	input_sync(ft->gesture_input);
++}
++
++/* Decodes the report exactly like focaltech_core.c (TOUCH_DEFAULT protocol) */
++static int ft_parse_report(struct ft3519 *ft, const u8 *buf, struct ft_point *pts)
++{
++	unsigned int n = buf[1] & 0x0F;
++	unsigned int i, count = 0;
++
++	if (n > FT_MAX_POINTS)
++		return -EINVAL;
++
++	for (i = 0; i < FT_MAX_POINTS && count < n; i++) {
++		const u8 *p = buf + 2 + 6 * i;
++
++		pts[count].event = p[0] >> 6;
++		pts[count].x = ((p[0] & 0x0F) << 8) | p[1];
++		pts[count].id = p[2] >> 4;
++		pts[count].y = ((p[2] & 0x0F) << 8) | p[3];
++		if (pts[count].id >= FT_MAX_POINTS)
++			continue;
++		count++;
++	}
++	return count;
++}
++
++static irqreturn_t ft_irq_thread(int irq, void *data)
++{
++	struct ft3519 *ft = data;
++	struct ft_point pts[FT_MAX_POINTS];
++	u8 buf[FT_TOUCH_LEN];
++	int i, count, ret;
++
++	mutex_lock(&ft->lock);
++	ret = ft_read_report(ft, buf);
++	if (ret) {
++		mutex_unlock(&ft->lock);
++		return IRQ_HANDLED;
++	}
++	count = ft_parse_report(ft, buf, pts);
++	ft_read_fod(ft);
++	ft_report_fod(ft);
++	if (ft->suspended) {
++		/* screen off: no touches, only the fingerprint spot above and gestures */
++		ft_read_gesture(ft);
++		mutex_unlock(&ft->lock);
++		return IRQ_HANDLED;
++	}
++	mutex_unlock(&ft->lock);
++	if (count < 0)
++		return IRQ_HANDLED;
++
++	for (i = 0; i < count; i++) {
++		struct ft_point *p = &pts[i];
++		bool down = p->event != FT_EVENT_UP;
++
++		input_mt_slot(ft->input, p->id);
++		input_mt_report_slot_state(ft->input, MT_TOOL_FINGER, down);
++		if (down) {
++			input_report_abs(ft->input, ABS_MT_POSITION_X, p->x);
++			input_report_abs(ft->input, ABS_MT_POSITION_Y, p->y);
++		}
++	}
++	input_mt_sync_frame(ft->input);
++	input_sync(ft->input);
++	return IRQ_HANDLED;
++}
++
++/*
++ * The vendor device tree names the pins "focaltech,reset-gpio" and "focaltech,dvdd-gpio".
++ * Kernels before 6.3 can resolve those names directly; newer ones only take the -gpios names.
++ * The reset pin is active low in the device tree: a logical 1 asserts reset.
++ */
++static struct gpio_desc *ft_gpio(struct device *dev, const char *con, const char *legacy,
++				 enum gpiod_flags flags)
++{
++	struct gpio_desc *d;
++
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0)
++	d = devm_gpiod_get_from_of_node(dev, dev->of_node, legacy, 0, flags, con);
++	if (!IS_ERR(d) || PTR_ERR(d) != -ENOENT)
++		return d;
++#else
++	(void)legacy;
++#endif
++	d = devm_gpiod_get_optional(dev, con, flags);
++	return d;
++}
++
++static void ft_power_on(struct ft3519 *ft)
++{
++	if (ft->dvdd) {
++		gpiod_set_value_cansleep(ft->dvdd, 1);
++		usleep_range(1000, 2000);
++	}
++	gpiod_set_value_cansleep(ft->reset, 1);	/* assert reset */
++	usleep_range(10000, 15000);
++	gpiod_set_value_cansleep(ft->reset, 0);	/* release */
++	msleep(200);	/* the chip needs this long before the first report */
++}
++
++static int ft_write_reg(struct ft3519 *ft, u8 reg, u8 val)
++{
++	u8 buf[2] = { reg, val };
++	struct i2c_msg msg = { .addr = ft->client->addr, .flags = 0, .len = 2, .buf = buf };
++
++	return i2c_transfer(ft->client->adapter, &msg, 1) == 1 ? 0 : -EIO;
++}
++
++static int ft_read_chip_id(struct ft3519 *ft, u8 *id)
++{
++	u8 reg = FT_REG_CHIP_ID;
++	struct i2c_msg msgs[2] = {
++		{ .addr = ft->client->addr, .flags = 0, .len = 1, .buf = &reg },
++		{ .addr = ft->client->addr, .flags = I2C_M_RD, .len = 1, .buf = id },
++	};
++
++	return i2c_transfer(ft->client->adapter, msgs, ARRAY_SIZE(msgs)) == ARRAY_SIZE(msgs) ? 0 : -EIO;
++}
++
++static void ft_put_notify(void *data)
++{
++	struct ft3519 *ft = data;
++
++	if (ft->tp_notify)
++		symbol_put(touchpanel_event_call_notifier);
++}
++
++static void ft_remove_proc(void *data)
++{
++	struct ft3519 *ft = data;
++
++	if (ft->proc_dir)
++		remove_proc_subtree("touchpanel", NULL);
++}
++
++static void ft_regulator_off(void *data)
++{
++	regulator_disable(data);
++}
++
++/*
++ * /proc/touchpanel/fod_mode, the interface tetris-fp uses (the same as the vendor driver):
++ * 1 turns the fingerprint mode on (register 0xCF), 0 turns it off, 2 only unlocks.
++ */
++static int ft_fod_show(struct seq_file *s, void *unused)
++{
++	struct ft3519 *ft = s->private;
++
++	seq_printf(s, "Fod Mode:%d\n", ft->fod_state);
++	return 0;
++}
++
++static int ft_fod_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, ft_fod_show, pde_data(inode));
++}
++
++static ssize_t ft_fod_write(struct file *file, const char __user *ubuf, size_t count,
++			    loff_t *ppos)
++{
++	struct ft3519 *ft = pde_data(file_inode(file));
++	char buf[20] = "";
++	u32 mode;
++	int ret = 0;
++
++	if (copy_from_user(buf, ubuf, min_t(size_t, sizeof(buf) - 1, count)))
++		return -EFAULT;
++	if (kstrtouint(buf, 0, &mode))
++		return -EINVAL;
++
++	mutex_lock(&ft->lock);
++	switch (mode) {
++	case FT_FOD_ENABLE:
++		/* the chip in sleep mode doesn't answer; resume sets the mode again */
++		if (!ft->asleep)
++			ret = ft_write_reg(ft, FT_REG_FOD_EN, FT_REG_FOD_VALUE);
++		break;
++	case FT_FOD_DISABLE:
++		if (!ft->asleep)
++			ret = ft_write_reg(ft, FT_REG_FOD_EN, 0);
++		ft->fp_down = false;
++		break;
++	case FT_FOD_UNLOCK:
++		break;
++	default:
++		ret = -EINVAL;
++	}
++	if (!ret)
++		ft->fod_state = mode;
++	if (mode == FT_FOD_DISABLE)
++		ft_report_fod(ft);	/* a finger still reported as down goes up */
++	mutex_unlock(&ft->lock);
++
++	return ret ? ret : count;
++}
++
++static const struct proc_ops ft_fod_fops = {
++	.proc_open = ft_fod_open,
++	.proc_write = ft_fod_write,
++	.proc_read = seq_read,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++/* /proc/touchpanel/double_tap_enable: 1 (default) wakes the screen on a double tap */
++static int ft_dt_show(struct seq_file *s, void *unused)
++{
++	struct ft3519 *ft = s->private;
++
++	seq_printf(s, "%d\n", ft->double_tap);
++	return 0;
++}
++
++static int ft_dt_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, ft_dt_show, pde_data(inode));
++}
++
++static ssize_t ft_dt_write(struct file *file, const char __user *ubuf, size_t count,
++			   loff_t *ppos)
++{
++	struct ft3519 *ft = pde_data(file_inode(file));
++	bool on;
++	int ret;
++
++	ret = kstrtobool_from_user(ubuf, count, &on);
++	if (ret)
++		return ret;
++	mutex_lock(&ft->lock);
++	ft->double_tap = on;	/* takes effect at the next screen off */
++	mutex_unlock(&ft->lock);
++	return count;
++}
++
++static const struct proc_ops ft_dt_fops = {
++	.proc_open = ft_dt_open,
++	.proc_write = ft_dt_write,
++	.proc_read = seq_read,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++static int ft_init_proc(struct ft3519 *ft)
++{
++	ft->proc_dir = proc_mkdir("touchpanel", NULL);
++	if (!ft->proc_dir)
++		return -ENOMEM;
++	if (!proc_create_data("fod_mode", 0664, ft->proc_dir, &ft_fod_fops, ft) ||
++	    !proc_create_data("double_tap_enable", 0664, ft->proc_dir, &ft_dt_fops, ft)) {
++		remove_proc_subtree("touchpanel", NULL);
++		return -ENOMEM;
++	}
++	return 0;
++}
++
++static void ft_release_fingers(struct ft3519 *ft)
++{
++	int i;
++
++	for (i = 0; i < FT_MAX_POINTS; i++) {
++		input_mt_slot(ft->input, i);
++		input_mt_report_slot_inactive(ft->input);
++	}
++	input_mt_sync_frame(ft->input);
++	input_sync(ft->input);
++}
++
++/* Writes the gesture mode register until the chip reads it back, like the vendor driver */
++static int ft_set_gesture_mode(struct ft3519 *ft, u8 on)
++{
++	u8 state = 0xFF;
++	int i;
++
++	for (i = 0; i < 5; i++) {
++		ft_write_reg(ft, FT_REG_GESTURE_EN, on);
++		usleep_range(1000, 2000);
++		if (!ft_read(ft, FT_REG_GESTURE_EN, &state, 1) && state == on)
++			return 0;
++	}
++	return -EIO;
++}
++
++/*
++ * Screen off, like the vendor fts_ts_suspend(): gesture mode while double-tap or the
++ * fingerprint spot need the chip (the vendor writes 0xFF to 0xD1-0xD8 for all gestures,
++ * 0x7F to 0xD1 for none), else sleep mode with the interrupt off.
++ */
++static void ft_suspend(struct ft3519 *ft)
++{
++	bool fod = ft->fod_state != FT_FOD_DISABLE;
++	static const u8 gesture_regs[] = { 0xD1, 0xD2, 0xD5, 0xD6, 0xD7, 0xD8 };
++	int i;
++
++	mutex_lock(&ft->lock);
++	if (ft->suspended)
++		goto out;
++	if (ft->double_tap || fod) {
++		if (ft->double_tap)
++			for (i = 0; i < ARRAY_SIZE(gesture_regs); i++)
++				ft_write_reg(ft, gesture_regs[i], 0xFF);
++		else
++			ft_write_reg(ft, 0xD1, 0x7F);
++		if (fod)
++			ft_write_reg(ft, FT_REG_FOD_EN, FT_REG_FOD_VALUE);
++		if (ft_set_gesture_mode(ft, 1))
++			dev_err(ft->dev, "gesture mode failed\n");
++		ft->irq_wake = !enable_irq_wake(ft->client->irq);
++	} else {
++		/* nosync: a running handler waits for ft->lock, then sees suspended */
++		disable_irq_nosync(ft->client->irq);
++		ft_write_reg(ft, FT_REG_POWER_MODE, FT_POWER_MODE_SLEEP);
++		ft->asleep = true;
++	}
++	ft->suspended = true;
++	ft_release_fingers(ft);
++	dev_info(ft->dev, "screen off, %s mode\n", ft->asleep ? "sleep" : "gesture");
++out:
++	mutex_unlock(&ft->lock);
++}
++
++/*
++ * Screen on, like the vendor fts_ts_resume(): a reset brings the chip back from either
++ * mode, except while a finger is on the fingerprint spot (the scan is still running).
++ * The way back follows the way in, which is what the vendor resume patch fixed.
++ */
++static void ft_resume_work(struct work_struct *work)
++{
++	struct ft3519 *ft = container_of(work, struct ft3519, resume_work);
++
++	mutex_lock(&ft->lock);
++	if (!ft->suspended)
++		goto out;
++	if (ft->irq_wake) {
++		disable_irq_wake(ft->client->irq);
++		ft->irq_wake = false;
++	}
++	if (ft->asleep || !ft->fp_down_report) {
++		ft_power_on(ft);
++	} else if (ft_set_gesture_mode(ft, 0)) {
++		dev_err(ft->dev, "leaving gesture mode failed\n");
++	}
++	if (ft->fod_state != FT_FOD_DISABLE)
++		ft_write_reg(ft, FT_REG_FOD_EN, FT_REG_FOD_VALUE);
++	if (ft->asleep) {
++		ft->asleep = false;
++		enable_irq(ft->client->irq);
++	}
++	ft->suspended = false;
++	ft_release_fingers(ft);
++	dev_info(ft->dev, "screen on\n");
++out:
++	mutex_unlock(&ft->lock);
++}
++
++static int ft_disp_notify(struct notifier_block *nb, unsigned long event, void *data)
++{
++	struct ft3519 *ft = container_of(nb, struct ft3519, disp_nb);
++	int blank = data ? *(int *)data : -1;
++
++	/* off before the panel goes dark (no touches on a black screen), on after it is lit */
++	if (event == FT_DISP_EARLY_EVENT_BLANK && blank == FT_DISP_BLANK_POWERDOWN) {
++		cancel_work_sync(&ft->resume_work);
++		ft_suspend(ft);
++	} else if (event == FT_DISP_EVENT_BLANK && blank == FT_DISP_BLANK_UNBLANK) {
++		schedule_work(&ft->resume_work);
++	}
++	return NOTIFY_OK;
++}
++
++static void ft_disp_unregister(void *data)
++{
++	struct ft3519 *ft = data;
++
++	ft->disp_unregister(&ft->disp_nb);
++	symbol_put(mtk_disp_notifier_unregister);
++	cancel_work_sync(&ft->resume_work);
++}
++
++static void ft_init_disp_notify(struct ft3519 *ft)
++{
++	int (*reg)(const char *source, struct notifier_block *nb);
++
++	INIT_WORK(&ft->resume_work, ft_resume_work);
++	reg = symbol_get(mtk_disp_notifier_register);
++	if (!reg) {
++		dev_info(ft->dev, "no display notifier, touch stays on with the screen off\n");
++		return;
++	}
++	ft->disp_unregister = symbol_get(mtk_disp_notifier_unregister);
++	ft->disp_nb.notifier_call = ft_disp_notify;
++	if (!ft->disp_unregister || reg(FT_NAME, &ft->disp_nb)) {
++		dev_warn(ft->dev, "cannot register the display notifier\n");
++		if (ft->disp_unregister)
++			symbol_put(mtk_disp_notifier_unregister);
++		symbol_put(mtk_disp_notifier_register);
++		return;
++	}
++	symbol_put(mtk_disp_notifier_register);
++	devm_add_action_or_reset(ft->dev, ft_disp_unregister, ft);
++}
++
++static int ft_init_input(struct ft3519 *ft)
++{
++	struct input_dev *input;
++	int ret;
++
++	input = devm_input_allocate_device(ft->dev);
++	if (!input)
++		return -ENOMEM;
++
++	/* the name tetris-fp looks for (open_touchscreen), same as the vendor driver */
++	input->name = "fts_ts";
++	input->id.bustype = BUS_I2C;
++	input->phys = "i2c/focaltech-ft3519";
++	ret = input_mt_init_slots(input, FT_MAX_POINTS,
++				  INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED | INPUT_MT_TRACK);
++	if (ret)
++		return ret;
++	input_set_abs_params(input, ABS_MT_POSITION_X, 0, ft->max_x - 1, 0, 0);
++	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, ft->max_y - 1, 0, 0);
++	__set_bit(INPUT_PROP_DIRECT, input->propbit);
++	input_set_capability(input, EV_KEY, FT_KEY_GESTURE_FOD);
++	input_set_drvdata(input, ft);
++
++	ret = input_register_device(input);
++	if (ret)
++		return ret;
++	ft->input = input;
++
++	input = devm_input_allocate_device(ft->dev);
++	if (!input)
++		return -ENOMEM;
++	input->name = "fts_ts gestures";
++	input->id.bustype = BUS_I2C;
++	input->phys = "i2c/focaltech-ft3519/gestures";
++	input_set_capability(input, EV_KEY, KEY_WAKEUP);
++	ret = input_register_device(input);
++	if (ret)
++		return ret;
++	ft->gesture_input = input;
++	return 0;
++}
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
++static int ft_probe(struct i2c_client *client)
++#else
++static int ft_probe(struct i2c_client *client, const struct i2c_device_id *id)
++#endif
++{
++	struct device *dev = &client->dev;
++	struct ft3519 *ft;
++	u32 coords[4] = { 0, 0, 1080, 2400 };
++	u8 chip_id = 0;
++	u8 buf[FT_TOUCH_LEN];
++	int ret;
++
++	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
++		return -EIO;
++
++	ft = devm_kzalloc(dev, sizeof(*ft), GFP_KERNEL);
++	if (!ft)
++		return -ENOMEM;
++	ft->client = client;
++	ft->dev = dev;
++	ft->double_tap = true;
++	mutex_init(&ft->lock);
++	i2c_set_clientdata(client, ft);
++
++	/* EPROBE_DEFER here leaves the device to the vendor driver, which is the fallback */
++	ft->vdd = devm_regulator_get(dev, "vdd");
++	if (IS_ERR(ft->vdd))
++		return dev_err_probe(dev, PTR_ERR(ft->vdd), "no vdd regulator\n");
++	ret = regulator_enable(ft->vdd);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot enable vdd\n");
++	ret = devm_add_action_or_reset(dev, ft_regulator_off, ft->vdd);
++	if (ret)
++		return ret;
++
++	ft->reset = ft_gpio(dev, "reset", "focaltech,reset-gpio", GPIOD_OUT_HIGH);
++	if (IS_ERR(ft->reset))
++		return dev_err_probe(dev, PTR_ERR(ft->reset), "no reset GPIO\n");
++	if (!ft->reset)
++		return dev_err_probe(dev, -EINVAL, "reset GPIO missing\n");
++	ft->dvdd = ft_gpio(dev, "dvdd", "focaltech,dvdd-gpio", GPIOD_OUT_HIGH);
++	if (IS_ERR(ft->dvdd))
++		return dev_err_probe(dev, PTR_ERR(ft->dvdd), "no dvdd GPIO\n");
++
++	of_property_read_u32_array(dev->of_node, "focaltech,display-coords", coords, 4);
++	ft->max_x = coords[2];
++	ft->max_y = coords[3];
++
++	ft_power_on(ft);
++
++	ret = ft_read_report(ft, buf);
++	if (ret)
++		return dev_err_probe(dev, ret, "no answer from the touch controller\n");
++	if (ft_read_chip_id(ft, &chip_id) == 0)
++		dev_info(dev, "chip id 0x%02x\n", chip_id);
++
++	ret = ft_init_input(ft);
++	if (ret)
++		return dev_err_probe(dev, ret, "input device failed\n");
++
++	ret = devm_request_threaded_irq(dev, client->irq, NULL, ft_irq_thread,
++					IRQF_ONESHOT, FT_NAME, ft);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot request the interrupt\n");
++
++	ret = ft_init_proc(ft);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot create /proc/touchpanel\n");
++	devm_add_action_or_reset(dev, ft_remove_proc, ft);
++	devm_add_action_or_reset(dev, ft_put_notify, ft);
++	ft_init_disp_notify(ft);
++
++	dev_info(dev, "touch ready, %ux%u\n", ft->max_x, ft->max_y);
++	return 0;
++}
++
++static const struct of_device_id ft_of_match[] = {
++	{ .compatible = "focaltech,fts" },	/* the vendor device tree of the phone */
++	{ .compatible = "focaltech,ft3519" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, ft_of_match);
++
++static const struct i2c_device_id ft_id[] = {
++	{ "focaltech-ft3519" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, ft_id);
++
++static struct i2c_driver ft_driver = {
++	.driver = {
++		.name = FT_NAME,
++		.of_match_table = ft_of_match,
++	},
++	.probe = ft_probe,
++	.id_table = ft_id,
++};
++module_i2c_driver(ft_driver);
++
++MODULE_DESCRIPTION("FocalTech FT3519 basic multitouch driver (CMF Phone 1)");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/leds/flash/Kconfig b/drivers/leds/flash/Kconfig
+index 9b6dd3f1f..7c7293dd4 100644
+--- a/drivers/leds/flash/Kconfig
++++ b/drivers/leds/flash/Kconfig
+@@ -62,6 +62,17 @@ config LEDS_MT6360
+ 	  Independent current sources supply for each flash LED support torch
+ 	  and strobe mode.
+ 
++config LEDS_LM3644
++	tristate "LED flash support for TI LM3644"
++	depends on I2C && LEDS_CLASS_FLASH
++	select REGMAP_I2C
++	help
++	  Say Y or M for the TI LM3644 dual flash LED driver, such as the
++	  flash and torch of the CMF Phone 1.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called leds-lm3644.
++
+ config LEDS_MT6370_FLASH
+ 	tristate "Flash LED Support for MediaTek MT6370 PMIC"
+ 	depends on LEDS_CLASS
+diff --git a/drivers/leds/flash/Makefile b/drivers/leds/flash/Makefile
+index 44e6c1b4b..30276b6ce 100644
+--- a/drivers/leds/flash/Makefile
++++ b/drivers/leds/flash/Makefile
+@@ -2,6 +2,7 @@
+ 
+ obj-$(CONFIG_LEDS_MT6360)	+= leds-mt6360.o
+ obj-$(CONFIG_LEDS_MT6370_FLASH)	+= leds-mt6370-flash.o
++obj-$(CONFIG_LEDS_LM3644)	+= leds-lm3644.o
+ obj-$(CONFIG_LEDS_AAT1290)	+= leds-aat1290.o
+ obj-$(CONFIG_LEDS_AS3645A)	+= leds-as3645a.o
+ obj-$(CONFIG_LEDS_KTD2692)	+= leds-ktd2692.o
+diff --git a/drivers/leds/flash/leds-lm3644.c b/drivers/leds/flash/leds-lm3644.c
+new file mode 100644
+index 000000000..f212ce267
+--- /dev/null
++++ b/drivers/leds/flash/leds-lm3644.c
+@@ -0,0 +1,415 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * LM3644 dual flash LED driver (CMF Phone 1 / Tetris), as an LED flash class device.
++ *
++ * Mainline-style port of the vendor V4L2 driver
++ * drivers/misc/mediatek/flashlight/v4l2/lm3644.c. Both LED outputs drive the same
++ * flash module, so they are one LED: brightness is the torch, the flash class
++ * attributes (flash_brightness, flash_timeout, flash_strobe, flash_fault) the flash.
++ *
++ * The current steps are the ones the vendor driver programs on this phone: 8-bit codes,
++ * flash 2.94 mA + 5.87 mA per step (up to 1.5 A), torch 0.75 mA + 1.51 mA per step
++ * (up to 386 mA), for each output.
++ *
++ * Like the other ports it claims the chip at boot: the initramfs loads it right before
++ * the vendor lm3644.ko, so the vendor driver finds the device taken.
++ */
++
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/led-class-flash.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/pinctrl/consumer.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/version.h>
++
++#define LM3644_REG_ENABLE		0x01
++#define LM3644_REG_LED0_FLASH		0x03
++#define LM3644_REG_LED1_FLASH		0x04
++#define LM3644_REG_LED0_TORCH		0x05
++#define LM3644_REG_LED1_TORCH		0x06
++#define LM3644_REG_TIMING		0x08
++#define LM3644_REG_FLAGS1		0x0A
++#define LM3644_REG_FLAGS2		0x0B
++#define LM3644_REG_DEVICE_ID		0x0C
++
++#define LM3644_ENABLE_LED0		BIT(0)
++#define LM3644_ENABLE_LED1		BIT(1)
++#define LM3644_MODE_MASK		GENMASK(3, 2)
++#define LM3644_MODE_OFF			0x00
++#define LM3644_MODE_TORCH		0x08
++#define LM3644_MODE_FLASH		0x0C
++#define LM3644_STROBE_MASK		0x2C	/* mode plus the strobe pin enable, as the vendor clears it */
++#define LM3644_TIMEOUT_MASK		GENMASK(3, 0)
++
++#define LM3644_FLAG_TIMEOUT		BIT(0)
++#define LM3644_FLAG_THERMAL		BIT(2)
++#define LM3644_FLAG_LED1_SHORT		BIT(4)
++#define LM3644_FLAG_LED0_SHORT		BIT(5)
++
++#define LM3644_FLASH_MIN_UA		2940
++#define LM3644_FLASH_STEP_UA		5870
++#define LM3644_FLASH_MAX_UA		1500000
++#define LM3644_TORCH_MIN_UA		750
++#define LM3644_TORCH_STEP_UA		1510
++#define LM3644_TORCH_MAX_UA		386000
++#define LM3644_TORCH_DEFAULT_UA		200000	/* the torch stays on: keep it cooler than the maximum */
++#define LM3644_TIMEOUT_MIN_US		200000
++#define LM3644_TIMEOUT_STEP_US		200000
++#define LM3644_TIMEOUT_MAX_US		1600000
++#define LM3644_TIMEOUT_DEFAULT_US	400000
++
++struct lm3644 {
++	struct device *dev;
++	struct regmap *regmap;
++	struct led_classdev_flash fled;
++	struct mutex lock;	/* serialises the mode changes of torch and flash */
++	u8 outputs;		/* LM3644_ENABLE_LED0/1 of the outputs in use */
++	struct gpio_descs *enable;
++	struct pinctrl *pinctrl;
++	struct pinctrl_state *hwen_on[2], *hwen_off[2];
++};
++
++static struct lm3644 *to_lm3644(struct led_classdev_flash *fled)
++{
++	return container_of(fled, struct lm3644, fled);
++}
++
++/*
++ * The enable pins: enable-gpios in a mainline device tree; the vendor device tree only
++ * has pinctrl states for them (hwen-high/-low and hwen-high1/-low1, GPIO 155 and 151).
++ */
++static void lm3644_hwen(struct lm3644 *chip, bool on)
++{
++	unsigned long bits = on ? ~0UL : 0;
++	int i;
++
++	if (chip->enable) {
++		gpiod_set_array_value_cansleep(chip->enable->ndescs, chip->enable->desc,
++					       chip->enable->info, &bits);
++		return;
++	}
++	for (i = 0; i < 2; i++) {
++		struct pinctrl_state *st = on ? chip->hwen_on[i] : chip->hwen_off[i];
++
++		if (st)
++			pinctrl_select_state(chip->pinctrl, st);
++	}
++}
++
++static int lm3644_get_hwen(struct lm3644 *chip)
++{
++	static const char * const on[] = { "hwen-high", "hwen-high1" };
++	static const char * const off[] = { "hwen-low", "hwen-low1" };
++	struct pinctrl_state *st;
++	int i;
++
++	chip->enable = devm_gpiod_get_array_optional(chip->dev, "enable", GPIOD_OUT_HIGH);
++	if (IS_ERR(chip->enable))
++		return dev_err_probe(chip->dev, PTR_ERR(chip->enable), "enable GPIOs\n");
++	if (chip->enable)
++		return 0;
++
++	chip->pinctrl = devm_pinctrl_get(chip->dev);
++	if (IS_ERR(chip->pinctrl)) {
++		chip->pinctrl = NULL;
++		return 0;	/* enable pins strapped high */
++	}
++	for (i = 0; i < 2; i++) {
++		st = pinctrl_lookup_state(chip->pinctrl, on[i]);
++		chip->hwen_on[i] = IS_ERR(st) ? NULL : st;
++		st = pinctrl_lookup_state(chip->pinctrl, off[i]);
++		chip->hwen_off[i] = IS_ERR(st) ? NULL : st;
++	}
++	lm3644_hwen(chip, true);
++	return 0;
++}
++
++/* Writes the same code to both outputs (bit 7 of the LED1 registers is not a current bit) */
++static int lm3644_write_both(struct lm3644 *chip, u8 reg0, u8 reg1, u8 code)
++{
++	int ret = 0;
++
++	if (chip->outputs & LM3644_ENABLE_LED0)
++		ret = regmap_write(chip->regmap, reg0, code);
++	if (!ret && (chip->outputs & LM3644_ENABLE_LED1))
++		ret = regmap_update_bits(chip->regmap, reg1, 0x7f, code & 0x7f);
++	return ret;
++}
++
++static int lm3644_set_mode(struct lm3644 *chip, u8 mode)
++{
++	return regmap_update_bits(chip->regmap, LM3644_REG_ENABLE,
++				  LM3644_STROBE_MASK | LM3644_ENABLE_LED0 | LM3644_ENABLE_LED1,
++				  mode == LM3644_MODE_OFF ? 0 : mode | chip->outputs);
++}
++
++/* Torch: the LED class brightness, 1..max_brightness are torch codes 0.. */
++static int lm3644_brightness_set(struct led_classdev *cdev, enum led_brightness brightness)
++{
++	struct led_classdev_flash *fled = lcdev_to_flcdev(cdev);
++	struct lm3644 *chip = to_lm3644(fled);
++	int ret;
++
++	mutex_lock(&chip->lock);
++	if (brightness == LED_OFF) {
++		ret = lm3644_set_mode(chip, LM3644_MODE_OFF);
++	} else {
++		ret = lm3644_write_both(chip, LM3644_REG_LED0_TORCH, LM3644_REG_LED1_TORCH,
++					brightness - 1);
++		if (!ret)
++			ret = lm3644_set_mode(chip, LM3644_MODE_TORCH);
++	}
++	mutex_unlock(&chip->lock);
++	return ret;
++}
++
++static int lm3644_flash_brightness_set(struct led_classdev_flash *fled, u32 brightness)
++{
++	struct lm3644 *chip = to_lm3644(fled);
++	u8 code = (brightness - LM3644_FLASH_MIN_UA) / LM3644_FLASH_STEP_UA;
++	int ret;
++
++	mutex_lock(&chip->lock);
++	ret = lm3644_write_both(chip, LM3644_REG_LED0_FLASH, LM3644_REG_LED1_FLASH, code);
++	mutex_unlock(&chip->lock);
++	return ret;
++}
++
++/* The vendor timing codes: 0x04 for 200 ms, else 7 + t / 200 ms (400 ms -> 0x09) */
++static int lm3644_timeout_set(struct led_classdev_flash *fled, u32 timeout)
++{
++	struct lm3644 *chip = to_lm3644(fled);
++	u8 code = timeout <= LM3644_TIMEOUT_MIN_US ? 0x04 : 7 + timeout / LM3644_TIMEOUT_STEP_US;
++	int ret;
++
++	mutex_lock(&chip->lock);
++	ret = regmap_update_bits(chip->regmap, LM3644_REG_TIMING, LM3644_TIMEOUT_MASK, code);
++	mutex_unlock(&chip->lock);
++	return ret;
++}
++
++static int lm3644_strobe_set(struct led_classdev_flash *fled, bool state)
++{
++	struct lm3644 *chip = to_lm3644(fled);
++	unsigned int flags;
++	int ret;
++
++	mutex_lock(&chip->lock);
++	regmap_read(chip->regmap, LM3644_REG_FLAGS1, &flags);	/* reading clears the flags */
++	ret = lm3644_set_mode(chip, state ? LM3644_MODE_FLASH : LM3644_MODE_OFF);
++	mutex_unlock(&chip->lock);
++	return ret;
++}
++
++/* The chip clears the mode bits itself when the flash timeout ends */
++static int lm3644_strobe_get(struct led_classdev_flash *fled, bool *state)
++{
++	struct lm3644 *chip = to_lm3644(fled);
++	unsigned int val;
++	int ret;
++
++	mutex_lock(&chip->lock);
++	ret = regmap_read(chip->regmap, LM3644_REG_ENABLE, &val);
++	mutex_unlock(&chip->lock);
++	if (ret)
++		return ret;
++	*state = (val & LM3644_MODE_MASK) == LM3644_MODE_FLASH;
++	return 0;
++}
++
++static int lm3644_fault_get(struct led_classdev_flash *fled, u32 *fault)
++{
++	struct lm3644 *chip = to_lm3644(fled);
++	unsigned int val;
++	int ret;
++
++	mutex_lock(&chip->lock);
++	ret = regmap_read(chip->regmap, LM3644_REG_FLAGS1, &val);
++	mutex_unlock(&chip->lock);
++	if (ret)
++		return ret;
++	*fault = 0;
++	if (val & (LM3644_FLAG_LED0_SHORT | LM3644_FLAG_LED1_SHORT))
++		*fault |= LED_FAULT_SHORT_CIRCUIT;
++	if (val & LM3644_FLAG_THERMAL)
++		*fault |= LED_FAULT_OVER_TEMPERATURE;
++	if (val & LM3644_FLAG_TIMEOUT)
++		*fault |= LED_FAULT_TIMEOUT;
++	return 0;
++}
++
++static const struct led_flash_ops lm3644_flash_ops = {
++	.flash_brightness_set	= lm3644_flash_brightness_set,
++	.strobe_set		= lm3644_strobe_set,
++	.strobe_get		= lm3644_strobe_get,
++	.timeout_set		= lm3644_timeout_set,
++	.fault_get		= lm3644_fault_get,
++};
++
++static const struct regmap_config lm3644_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = LM3644_REG_DEVICE_ID,
++};
++
++static void lm3644_off(void *data)
++{
++	struct lm3644 *chip = data;
++
++	lm3644_set_mode(chip, LM3644_MODE_OFF);
++	lm3644_hwen(chip, false);
++}
++
++/*
++ * The outputs in use are the child nodes (reg 0 and 1); the first one carries the
++ * LED properties. Without child nodes both outputs are used.
++ */
++static struct fwnode_handle *lm3644_parse_outputs(struct lm3644 *chip)
++{
++	struct fwnode_handle *child, *first = NULL;
++	u32 reg;
++
++	device_for_each_child_node(chip->dev, child) {
++		if (fwnode_property_read_u32(child, "reg", &reg) || reg > 1)
++			continue;
++		chip->outputs |= reg ? LM3644_ENABLE_LED1 : LM3644_ENABLE_LED0;
++		if (!first)
++			first = fwnode_handle_get(child);
++	}
++	if (!chip->outputs)
++		chip->outputs = LM3644_ENABLE_LED0 | LM3644_ENABLE_LED1;
++	return first;
++}
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
++static int lm3644_probe(struct i2c_client *client)
++#else
++static int lm3644_probe(struct i2c_client *client, const struct i2c_device_id *i2c_id)
++#endif
++{
++	struct device *dev = &client->dev;
++	struct led_init_data init_data = {};
++	struct fwnode_handle *fwnode;
++	struct led_classdev *cdev;
++	struct led_flash_setting *s;
++	struct lm3644 *chip;
++	u32 torch_ua = LM3644_TORCH_DEFAULT_UA, flash_ua = LM3644_FLASH_MAX_UA;
++	u32 timeout_us = LM3644_TIMEOUT_DEFAULT_US;
++	unsigned int id, flags;
++	int ret;
++
++	chip = devm_kzalloc(dev, sizeof(*chip), GFP_KERNEL);
++	if (!chip)
++		return -ENOMEM;
++	chip->dev = dev;
++	mutex_init(&chip->lock);
++
++	chip->regmap = devm_regmap_init_i2c(client, &lm3644_regmap_config);
++	if (IS_ERR(chip->regmap))
++		return dev_err_probe(dev, PTR_ERR(chip->regmap), "regmap\n");
++
++	ret = lm3644_get_hwen(chip);
++	if (ret)
++		return ret;
++
++	ret = regmap_read(chip->regmap, LM3644_REG_DEVICE_ID, &id);
++	if (ret)
++		return dev_err_probe(dev, ret, "no answer from the flash LED driver\n");
++	dev_info(dev, "device id 0x%02x\n", id);
++
++	fwnode = lm3644_parse_outputs(chip);
++	if (fwnode) {
++		fwnode_property_read_u32(fwnode, "led-max-microamp", &torch_ua);
++		fwnode_property_read_u32(fwnode, "flash-max-microamp", &flash_ua);
++		fwnode_property_read_u32(fwnode, "flash-max-timeout-us", &timeout_us);
++	}
++	torch_ua = clamp(torch_ua, LM3644_TORCH_MIN_UA, LM3644_TORCH_MAX_UA);
++	flash_ua = clamp(flash_ua, LM3644_FLASH_MIN_UA, LM3644_FLASH_MAX_UA);
++	timeout_us = clamp(timeout_us, LM3644_TIMEOUT_MIN_US, LM3644_TIMEOUT_MAX_US);
++
++	/* everything off, faults cleared, like the vendor lm3644_init() */
++	ret = lm3644_set_mode(chip, LM3644_MODE_OFF);
++	if (!ret)
++		ret = regmap_read(chip->regmap, LM3644_REG_FLAGS1, &flags);
++	if (ret) {
++		fwnode_handle_put(fwnode);
++		return dev_err_probe(dev, ret, "cannot reset the outputs\n");
++	}
++
++	chip->fled.ops = &lm3644_flash_ops;
++	s = &chip->fled.brightness;
++	s->min = LM3644_FLASH_MIN_UA;
++	s->step = LM3644_FLASH_STEP_UA;
++	s->max = LM3644_FLASH_MIN_UA + (flash_ua - LM3644_FLASH_MIN_UA) / s->step * s->step;
++	s->val = s->max;
++	s = &chip->fled.timeout;
++	s->min = LM3644_TIMEOUT_MIN_US;
++	s->step = LM3644_TIMEOUT_STEP_US;
++	s->max = timeout_us - timeout_us % s->step;
++	s->val = min_t(u32, s->max, LM3644_TIMEOUT_DEFAULT_US);
++
++	cdev = &chip->fled.led_cdev;
++	/* brightness n is torch code n - 1; LED_FULL caps it one code under 386 mA */
++	cdev->max_brightness = min_t(u32, LED_FULL,
++				     (torch_ua - LM3644_TORCH_MIN_UA) / LM3644_TORCH_STEP_UA + 1);
++	cdev->brightness_set_blocking = lm3644_brightness_set;
++	cdev->flags |= LED_DEV_CAP_FLASH;
++
++	ret = devm_add_action_or_reset(dev, lm3644_off, chip);
++	if (ret) {
++		fwnode_handle_put(fwnode);
++		return ret;
++	}
++
++	/* the vendor device tree has neither label nor function: the name Phosh looks for */
++	if (fwnode && (fwnode_property_present(fwnode, "label") ||
++		       fwnode_property_present(fwnode, "function") ||
++		       fwnode_property_present(fwnode, "color"))) {
++		init_data.fwnode = fwnode;
++		ret = devm_led_classdev_flash_register_ext(dev, &chip->fled, &init_data);
++	} else {
++		cdev->name = "white:torch";
++		ret = devm_led_classdev_flash_register(dev, &chip->fled);
++	}
++	fwnode_handle_put(fwnode);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot register the LED\n");
++
++	/* the first flash setting goes to the chip; the core only calls the ops on changes */
++	lm3644_flash_brightness_set(&chip->fled, chip->fled.brightness.val);
++	lm3644_timeout_set(&chip->fled, chip->fled.timeout.val);
++
++	dev_info(dev, "%s: torch up to %u uA, flash up to %u uA, outputs 0x%x\n",
++		 cdev->dev ? dev_name(cdev->dev) : cdev->name, torch_ua, flash_ua, chip->outputs);
++	return 0;
++}
++
++static const struct of_device_id lm3644_of_match[] = {
++	{ .compatible = "ti,lm3644" },
++	{ .compatible = "mediatek,lm3644" },	/* the vendor device tree of the phone */
++	{ }
++};
++MODULE_DEVICE_TABLE(of, lm3644_of_match);
++
++static const struct i2c_device_id lm3644_id[] = {
++	{ "lm3644" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, lm3644_id);
++
++static struct i2c_driver lm3644_driver = {
++	.driver = {
++		.name = "leds-lm3644",
++		.of_match_table = lm3644_of_match,
++	},
++	.probe = lm3644_probe,
++	.id_table = lm3644_id,
++};
++module_i2c_driver(lm3644_driver);
++
++MODULE_DESCRIPTION("LM3644 dual flash LED driver (CMF Phone 1)");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/mfd/Kconfig b/drivers/mfd/Kconfig
+index e4fd45724..8b146900f 100644
+--- a/drivers/mfd/Kconfig
++++ b/drivers/mfd/Kconfig
+@@ -1122,6 +1122,20 @@ config MFD_MT6360
+ 	  PMIC part includes 2-channel BUCKs and 2-channel LDOs
+ 	  LDO part includes 4-channel LDOs
+ 
++config MFD_MT6375
++	tristate "MediaTek MT6375 SubPMIC"
++	depends on I2C && OF
++	select MFD_CORE
++	select REGMAP
++	select REGMAP_IRQ
++	help
++	  Say Y or M for the MediaTek MT6375 SubPMIC core: charger,
++	  USB Type-C port controller, ADC and fuel gauge behind several
++	  I2C addresses. The functions have their own drivers.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called mt6375.
++
+ config MFD_MT6370
+ 	tristate "MediaTek MT6370 SubPMIC"
+ 	select MFD_CORE
+diff --git a/drivers/mfd/Makefile b/drivers/mfd/Makefile
+index 72d3944b0..64400b746 100644
+--- a/drivers/mfd/Makefile
++++ b/drivers/mfd/Makefile
+@@ -187,6 +187,7 @@ obj-$(CONFIG_MFD_MP2629)	+= mp2629.o
+ 
+ obj-$(CONFIG_MFD_MT6360)	+= mt6360-core.o
+ obj-$(CONFIG_MFD_MT6370)	+= mt6370.o
++obj-$(CONFIG_MFD_MT6375)	+= mt6375.o
+ mt6397-objs			:= mt6397-core.o mt6397-irq.o mt6358-irq.o
+ obj-$(CONFIG_MFD_MT6397)	+= mt6397.o
+ 
+diff --git a/drivers/mfd/mt6375.c b/drivers/mfd/mt6375.c
+new file mode 100644
+index 000000000..96851f3d0
+--- /dev/null
++++ b/drivers/mfd/mt6375.c
+@@ -0,0 +1,252 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6375 SubPMIC core (CMF Phone 1 / Tetris): charger, Type-C port controller,
++ * fuel gauge and ADCs behind one I2C bus.
++ *
++ * Mainline-style port of the vendor drivers/mfd/mt6375.c, built like mainline's mt6370.c:
++ * one regmap with 16-bit addresses whose high byte selects the I2C client (bank), and
++ * regmap-irq for the 16 event registers. The Type-C port controller has a second register
++ * bank, 0xF2xx, which it addresses with both bytes on its own client.
++ *
++ *   bank 0 0x4E TCPC   bank 1 0x34 PMU (this client)   bank 2 0x1A BM (gauge)
++ *   bank 3 0x4A HK1    bank 4 0x64 HK2                 bank 5 0x3F TM
++ *   0xF2xx: TCPC "RT2" registers
++ */
++
++#include <linux/bitfield.h>
++#include <linux/i2c.h>
++#include <linux/interrupt.h>
++#include <linux/kernel.h>
++#include <linux/mfd/core.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/regmap.h>
++#include <linux/version.h>
++
++#define MT6375_REG_DEV_INFO	0x100
++#define MT6375_REG_CHG_IRQ0	0x1D0	/* 16 event registers, write 1 to clear */
++#define MT6375_REG_CHG_MSK0	0x1F0	/* 16 mask registers, 1 masks */
++#define MT6375_NUM_IRQ_REGS	16
++#define MT6375_REG_HK2_END	0x4FF
++#define MT6375_BANK_RT2		0xF2
++#define MT6375_REG_RT2_START	0xF200
++#define MT6375_REG_RT2_END	0xF2FF
++
++#define MT6375_VENID_MASK	GENMASK(7, 4)
++#define MT6375_REV_MASK		GENMASK(3, 0)
++#define MT6375_VENID		0x7
++
++#define MT6375_ADDR_LEN		2
++
++enum {
++	MT6375_BANK_TCPC,
++	MT6375_BANK_PMU,
++	MT6375_BANK_BM,
++	MT6375_BANK_HK1,
++	MT6375_BANK_HK2,
++	MT6375_BANK_TM,
++	MT6375_NUM_BANKS,
++};
++
++static const u8 mt6375_bank_addr[MT6375_NUM_BANKS] = {
++	[MT6375_BANK_TCPC]	= 0x4E,
++	[MT6375_BANK_PMU]	= 0x34,
++	[MT6375_BANK_BM]	= 0x1A,
++	[MT6375_BANK_HK1]	= 0x4A,
++	[MT6375_BANK_HK2]	= 0x64,
++	[MT6375_BANK_TM]	= 0x3F,
++};
++
++struct mt6375_data {
++	struct device *dev;
++	struct i2c_client *i2c[MT6375_NUM_BANKS];
++	struct regmap_irq_chip_data *irq_data;
++};
++
++static struct i2c_client *mt6375_bank_client(struct mt6375_data *data, u8 bank)
++{
++	if (bank == MT6375_BANK_RT2)
++		return data->i2c[MT6375_BANK_TCPC];
++	return bank < MT6375_NUM_BANKS ? data->i2c[bank] : NULL;
++}
++
++static int mt6375_regmap_read(void *context, const void *reg_buf, size_t reg_size,
++			      void *val_buf, size_t val_size)
++{
++	struct mt6375_data *data = context;
++	const u8 *reg = reg_buf;
++	struct i2c_client *i2c = mt6375_bank_client(data, reg[0]);
++	int ret;
++
++	if (!i2c)
++		return -EINVAL;
++
++	if (reg[0] == MT6375_BANK_RT2) {
++		/* the RT2 bank takes both address bytes */
++		struct i2c_msg msgs[2] = {
++			{ .addr = i2c->addr, .len = MT6375_ADDR_LEN, .buf = (u8 *)reg },
++			{ .addr = i2c->addr, .flags = I2C_M_RD, .len = val_size, .buf = val_buf },
++		};
++
++		ret = i2c_transfer(i2c->adapter, msgs, ARRAY_SIZE(msgs));
++		if (ret < 0)
++			return ret;
++		return ret == ARRAY_SIZE(msgs) ? 0 : -EIO;
++	}
++
++	ret = i2c_smbus_read_i2c_block_data(i2c, reg[1], val_size, val_buf);
++	if (ret < 0)
++		return ret;
++	return ret == val_size ? 0 : -EIO;
++}
++
++static int mt6375_regmap_write(void *context, const void *buf, size_t count)
++{
++	struct mt6375_data *data = context;
++	const u8 *b = buf;
++	struct i2c_client *i2c = mt6375_bank_client(data, b[0]);
++	int ret;
++
++	if (!i2c)
++		return -EINVAL;
++
++	if (b[0] == MT6375_BANK_RT2) {
++		ret = i2c_master_send(i2c, buf, count);
++		if (ret < 0)
++			return ret;
++		return ret == count ? 0 : -EIO;
++	}
++
++	return i2c_smbus_write_i2c_block_data(i2c, b[1], count - MT6375_ADDR_LEN,
++					      b + MT6375_ADDR_LEN);
++}
++
++static const struct regmap_bus mt6375_regmap_bus = {
++	.read	= mt6375_regmap_read,
++	.write	= mt6375_regmap_write,
++};
++
++static bool mt6375_accessible_reg(struct device *dev, unsigned int reg)
++{
++	return reg <= MT6375_REG_HK2_END ||
++	       (reg >= MT6375_REG_RT2_START && reg <= MT6375_REG_RT2_END);
++}
++
++static const struct regmap_config mt6375_regmap_config = {
++	.reg_bits		= 16,
++	.val_bits		= 8,
++	.reg_format_endian	= REGMAP_ENDIAN_BIG,
++	.max_register		= MT6375_REG_RT2_END,
++	.readable_reg		= mt6375_accessible_reg,
++	.writeable_reg		= mt6375_accessible_reg,
++};
++
++/*
++ * All 128 event bits are interrupt lines; the numbers are those of the vendor binding
++ * (dt-bindings/mfd/mt6375.h), e.g. 0 fl_pwr_rdy, 44 adc_donei, 104 gm30_evt, 120 pd_evt.
++ */
++#define MT6375_IRQ(n)	REGMAP_IRQ_REG_LINE(n, 8)
++#define MT6375_IRQ8(n)	MT6375_IRQ(n), MT6375_IRQ(n + 1), MT6375_IRQ(n + 2), MT6375_IRQ(n + 3), \
++			MT6375_IRQ(n + 4), MT6375_IRQ(n + 5), MT6375_IRQ(n + 6), MT6375_IRQ(n + 7)
++
++static const struct regmap_irq mt6375_irqs[] = {
++	MT6375_IRQ8(0), MT6375_IRQ8(8), MT6375_IRQ8(16), MT6375_IRQ8(24),
++	MT6375_IRQ8(32), MT6375_IRQ8(40), MT6375_IRQ8(48), MT6375_IRQ8(56),
++	MT6375_IRQ8(64), MT6375_IRQ8(72), MT6375_IRQ8(80), MT6375_IRQ8(88),
++	MT6375_IRQ8(96), MT6375_IRQ8(104), MT6375_IRQ8(112), MT6375_IRQ8(120),
++};
++
++static const struct regmap_irq_chip mt6375_irq_chip = {
++	.name		= "mt6375-irqs",
++	.status_base	= MT6375_REG_CHG_IRQ0,
++	.ack_base	= MT6375_REG_CHG_IRQ0,
++	.mask_base	= MT6375_REG_CHG_MSK0,
++	.num_regs	= MT6375_NUM_IRQ_REGS,
++	.irqs		= mt6375_irqs,
++	.num_irqs	= ARRAY_SIZE(mt6375_irqs),
++};
++
++/* The vendor device tree has these children; drivers exist for the TCPC so far */
++static const struct mfd_cell mt6375_devices[] = {
++	MFD_CELL_OF("mt6375-tcpc", NULL, NULL, 0, 0, "mediatek,mt6375-tcpc"),
++	MFD_CELL_OF("mt6375-charger", NULL, NULL, 0, 0, "mediatek,mt6375-chg"),
++	MFD_CELL_OF("mt6375-adc", NULL, NULL, 0, 0, "mediatek,mt6375-adc"),
++	MFD_CELL_OF("mt6375-gauge", NULL, NULL, 0, 0, "mediatek,mt6375-gauge"),
++};
++
++static int mt6375_check_vendor_info(struct mt6375_data *data, struct regmap *regmap)
++{
++	unsigned int info;
++	int ret;
++
++	ret = regmap_read(regmap, MT6375_REG_DEV_INFO, &info);
++	if (ret)
++		return dev_err_probe(data->dev, ret, "no answer from the MT6375\n");
++	if (FIELD_GET(MT6375_VENID_MASK, info) != MT6375_VENID)
++		return dev_err_probe(data->dev, -ENODEV, "unknown vendor id 0x%02x\n", info);
++	dev_info(data->dev, "MT6375 revision %lu\n", FIELD_GET(MT6375_REV_MASK, info));
++	return 0;
++}
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
++static int mt6375_probe(struct i2c_client *i2c)
++#else
++static int mt6375_probe(struct i2c_client *i2c, const struct i2c_device_id *id)
++#endif
++{
++	struct device *dev = &i2c->dev;
++	struct mt6375_data *data;
++	struct regmap *regmap;
++	int i, ret;
++
++	data = devm_kzalloc(dev, sizeof(*data), GFP_KERNEL);
++	if (!data)
++		return -ENOMEM;
++	data->dev = dev;
++
++	for (i = 0; i < MT6375_NUM_BANKS; i++) {
++		if (i == MT6375_BANK_PMU) {
++			data->i2c[i] = i2c;
++			continue;
++		}
++		data->i2c[i] = devm_i2c_new_dummy_device(dev, i2c->adapter, mt6375_bank_addr[i]);
++		if (IS_ERR(data->i2c[i]))
++			return dev_err_probe(dev, PTR_ERR(data->i2c[i]),
++					     "cannot add I2C client 0x%02x\n", mt6375_bank_addr[i]);
++	}
++
++	regmap = devm_regmap_init(dev, &mt6375_regmap_bus, data, &mt6375_regmap_config);
++	if (IS_ERR(regmap))
++		return dev_err_probe(dev, PTR_ERR(regmap), "cannot init the regmap\n");
++
++	ret = mt6375_check_vendor_info(data, regmap);
++	if (ret)
++		return ret;
++
++	ret = devm_regmap_add_irq_chip(dev, regmap, i2c->irq, IRQF_ONESHOT, -1,
++				       &mt6375_irq_chip, &data->irq_data);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot add the IRQ chip\n");
++
++	return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, mt6375_devices,
++				    ARRAY_SIZE(mt6375_devices), NULL, 0,
++				    regmap_irq_get_domain(data->irq_data));
++}
++
++static const struct of_device_id mt6375_of_match[] = {
++	{ .compatible = "mediatek,mt6375" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6375_of_match);
++
++static struct i2c_driver mt6375_driver = {
++	.driver = {
++		.name = "mt6375",
++		.of_match_table = mt6375_of_match,
++	},
++	.probe = mt6375_probe,
++};
++module_i2c_driver(mt6375_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6375 SubPMIC core (CMF Phone 1)");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index b89ef40df..e3acad838 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -716,6 +716,28 @@ config CHARGER_MT6360
+ 	  Average Input Current Regulation, Battery Temperature Sensing,
+ 	  Over-Temperature Protection, DPDM Detection for BC1.2.
+ 
++config CHARGER_MT6375
++	tristate "MediaTek MT6375 charger"
++	depends on MFD_MT6375 && REGULATOR
++	select LINEAR_RANGES
++	help
++	  Say Y or M for the switching charger of the MediaTek MT6375
++	  SubPMIC: charge limits, BC1.2 detection and the OTG boost.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called mt6375-charger.
++
++config BATTERY_MT6375
++	tristate "MediaTek MT6375 fuel gauge"
++	depends on MFD_MT6375 && IIO
++	help
++	  Say Y or M for the fuel gauge of the MediaTek MT6375 SubPMIC.
++	  The battery level is counted from the gauge's coulomb counter
++	  with OCV, rest and end-of-charge corrections.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called mt6375-gauge.
++
+ config CHARGER_MT6370
+ 	tristate "MediaTek MT6370 Charger Driver"
+ 	depends on MFD_MT6370
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index f3c0d1006..2337199e2 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -94,6 +94,8 @@ obj-$(CONFIG_CHARGER_MAX8998)	+= max8998_charger.o
+ obj-$(CONFIG_CHARGER_MP2629)	+= mp2629_charger.o
+ obj-$(CONFIG_CHARGER_MT6360)	+= mt6360_charger.o
+ obj-$(CONFIG_CHARGER_MT6370)	+= mt6370-charger.o
++obj-$(CONFIG_CHARGER_MT6375)	+= mt6375-charger.o
++obj-$(CONFIG_BATTERY_MT6375)	+= mt6375-gauge.o
+ obj-$(CONFIG_CHARGER_QCOM_SMBB)	+= qcom_smbb.o
+ obj-$(CONFIG_BATTERY_PM8916_BMS_VM)	+= pm8916_bms_vm.o
+ obj-$(CONFIG_CHARGER_PM8916_LBC)	+= pm8916_lbc.o
+diff --git a/drivers/power/supply/mt6375-charger.c b/drivers/power/supply/mt6375-charger.c
+new file mode 100644
+index 000000000..d94005c6c
+--- /dev/null
++++ b/drivers/power/supply/mt6375-charger.c
+@@ -0,0 +1,679 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6375 switching charger (CMF Phone 1 / Tetris).
++ *
++ * Mainline-style port of the vendor drivers/power/nt_supply/mt6375-charger.c, built like
++ * mainline's mt6370-charger.c: a cell of the MT6375 core (mainline/drivers/mfd/mt6375.c)
++ * on its regmap, a power supply with the charge and input limits, BC1.2 detection on the
++ * core's interrupts, and the OTG boost as a regulator ("usb-otg-vbus") that the Type-C
++ * port controller takes as vbus-supply.
++ *
++ * Left out: the vendor charger framework (PE/PE2/PD fast charging through the charge
++ * pump, AICC, water and USB killer checks, HVDCP) and the ADC readings. The vendor also
++ * switches D+/D- from the USB PHY to the detection during BC1.2 (PHY_MODE_BC11_SET of its
++ * T-PHY); mainline's T-PHY has no such mode, so detection runs with the PHY attached.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/kernel.h>
++#include <linux/linear_range.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/power_supply.h>
++#include <linux/regmap.h>
++#include <linux/regulator/driver.h>
++#include <linux/version.h>
++#include <linux/workqueue.h>
++
++#define MT6375_REG_TM_PAS_CODE1	0x107	/* 0x69 opens the hidden registers */
++#define MT6375_REG_CHG_BATPRO	0x117
++#define MT6375_REG_CHG_TOP1	0x120
++#define MT6375_REG_CHG_TOP2	0x121
++#define MT6375_REG_CHG_AICR	0x122
++#define MT6375_REG_CHG_MIVR	0x123
++#define MT6375_REG_CHG_VCHG	0x125
++#define MT6375_REG_CHG_ICHG	0x126
++#define MT6375_REG_CHG_TMR	0x127
++#define MT6375_REG_CHG_EOC	0x128
++#define MT6375_REG_CHG_VSYS	0x129
++#define MT6375_REG_CHG_WDT	0x12A
++#define MT6375_REG_CHG_AICC2	0x12D
++#define MT6375_REG_OTG_LBP	0x130
++#define MT6375_REG_OTG_V	0x131
++#define MT6375_REG_OTG_C	0x132
++#define MT6375_REG_BAT_COMP	0x133
++#define MT6375_REG_CHG_STAT	0x134
++#define MT6375_REG_CHG_DUMY0	0x135
++#define MT6375_REG_CHG_HD_BUCK5	0x140
++#define MT6375_REG_BC12_FUNC	0x150
++#define MT6375_REG_BC12_STAT	0x151
++#define MT6375_REG_CHG_STAT0	0x1E0
++
++#define MT6375_OTG_EN		BIT(2)	/* in CHG_TOP1 */
++#define MT6375_OTG_CV_MASK	GENMASK(5, 0)
++#define MT6375_OTG_CC_MASK	GENMASK(2, 0)
++
++enum mt6375_chg_field {
++	F_BATPROTECT_EN, F_CHG_EN, F_HZ, F_VBUS_OV, F_IAICR, F_ILIM_EN, F_VMIVR, F_CV, F_VREC,
++	F_CC, F_CHG_TMR, F_CHG_TMR_EN, F_TE, F_IEOC, F_WDT_EN, F_AICC_ONESHOT, F_OTG_LBP,
++	F_IRCMP_V, F_IRCMP_R, F_IC_STAT, F_BC12_VBUS_EN_OPT, F_BC12_EN, F_PORT_STAT,
++	F_ST_PWR_RDY, F_MAX,
++};
++
++static const struct reg_field mt6375_chg_fields[F_MAX] = {
++	[F_BATPROTECT_EN]	= REG_FIELD(MT6375_REG_CHG_BATPRO, 7, 7),
++	[F_CHG_EN]		= REG_FIELD(MT6375_REG_CHG_TOP1, 0, 0),
++	[F_HZ]			= REG_FIELD(MT6375_REG_CHG_TOP1, 3, 3),
++	[F_VBUS_OV]		= REG_FIELD(MT6375_REG_CHG_TOP2, 0, 1),
++	[F_IAICR]		= REG_FIELD(MT6375_REG_CHG_AICR, 0, 6),
++	[F_ILIM_EN]		= REG_FIELD(MT6375_REG_CHG_AICR, 7, 7),
++	[F_VMIVR]		= REG_FIELD(MT6375_REG_CHG_MIVR, 0, 6),
++	[F_CV]			= REG_FIELD(MT6375_REG_CHG_VCHG, 0, 6),
++	[F_VREC]		= REG_FIELD(MT6375_REG_CHG_VCHG, 7, 7),
++	[F_CC]			= REG_FIELD(MT6375_REG_CHG_ICHG, 0, 5),
++	[F_CHG_TMR]		= REG_FIELD(MT6375_REG_CHG_TMR, 4, 5),
++	[F_CHG_TMR_EN]		= REG_FIELD(MT6375_REG_CHG_TMR, 7, 7),
++	[F_TE]			= REG_FIELD(MT6375_REG_CHG_EOC, 1, 1),
++	[F_IEOC]		= REG_FIELD(MT6375_REG_CHG_EOC, 4, 7),
++	[F_WDT_EN]		= REG_FIELD(MT6375_REG_CHG_WDT, 3, 3),
++	[F_AICC_ONESHOT]	= REG_FIELD(MT6375_REG_CHG_AICC2, 7, 7),
++	[F_OTG_LBP]		= REG_FIELD(MT6375_REG_OTG_LBP, 0, 3),
++	[F_IRCMP_V]		= REG_FIELD(MT6375_REG_BAT_COMP, 0, 2),
++	[F_IRCMP_R]		= REG_FIELD(MT6375_REG_BAT_COMP, 4, 6),
++	[F_IC_STAT]		= REG_FIELD(MT6375_REG_CHG_STAT, 0, 3),
++	[F_BC12_VBUS_EN_OPT]	= REG_FIELD(MT6375_REG_BC12_FUNC, 2, 2),
++	[F_BC12_EN]		= REG_FIELD(MT6375_REG_BC12_FUNC, 7, 7),
++	[F_PORT_STAT]		= REG_FIELD(MT6375_REG_BC12_STAT, 0, 3),
++	[F_ST_PWR_RDY]		= REG_FIELD(MT6375_REG_CHG_STAT0, 0, 0),
++};
++
++/* Value ranges of the vendor table (min, selector offset, step, max), in uA / uV */
++enum { R_AICR, R_MIVR, R_CV, R_CC, R_IEOC, R_MAX };
++static const struct linear_range mt6375_chg_ranges[R_MAX] = {
++	[R_AICR]	= LINEAR_RANGE(100000, 2, 0x7F, 25000),		/* up to 3.225 A */
++	[R_MIVR]	= LINEAR_RANGE(3900000, 0, 0x5F, 100000),	/* up to 13.4 V */
++	[R_CV]		= LINEAR_RANGE(3900000, 0, 0x51, 10000),	/* up to 4.71 V */
++	[R_CC]		= LINEAR_RANGE(300000, 6, 0x3F, 50000),		/* up to 3.15 A */
++	[R_IEOC]	= LINEAR_RANGE(100000, 1, 0x0F, 50000),		/* up to 800 mA */
++};
++static const unsigned int mt6375_range_fields[R_MAX] = {
++	[R_AICR] = F_IAICR, [R_MIVR] = F_VMIVR, [R_CV] = F_CV, [R_CC] = F_CC, [R_IEOC] = F_IEOC,
++};
++
++enum {
++	CHG_STAT_SLEEP, CHG_STAT_VBUS_RDY, CHG_STAT_TRICKLE, CHG_STAT_PRE, CHG_STAT_FAST,
++	CHG_STAT_EOC, CHG_STAT_BKGND, CHG_STAT_DONE, CHG_STAT_FAULT, CHG_STAT_OTG = 15,
++};
++
++enum {
++	PORT_STAT_NOINFO, PORT_STAT_APPLE_10W = 8, PORT_STAT_SAMSUNG, PORT_STAT_APPLE_5W,
++	PORT_STAT_APPLE_12W, PORT_STAT_UNKNOWN_TA, PORT_STAT_SDP, PORT_STAT_CDP, PORT_STAT_DCP,
++};
++
++static const u32 mt6375_otg_cc_ua[] = {
++	500000, 700000, 1100000, 1300000, 1800000, 2100000, 2400000,
++};
++
++struct mt6375_chg {
++	struct device *dev;
++	struct regmap *regmap;
++	struct regmap_field *fields[F_MAX];
++	struct power_supply *psy;
++	struct power_supply_desc psy_desc;
++	struct work_struct bc12_work;
++	struct mutex lock;		/* attach state and BC1.2 */
++	struct mutex hm_lock;		/* hidden register access count */
++	int hm_count;
++	bool online;
++	enum power_supply_usb_type usb_type;
++	u32 ichg_max, cv_max;
++};
++
++static int mt6375_get_range(struct mt6375_chg *chg, int r, u32 *val)
++{
++	unsigned int sel;
++	int ret;
++
++	ret = regmap_field_read(chg->fields[mt6375_range_fields[r]], &sel);
++	if (ret)
++		return ret;
++	if (sel < mt6375_chg_ranges[r].min_sel)
++		sel = mt6375_chg_ranges[r].min_sel;
++	return linear_range_get_value(&mt6375_chg_ranges[r], min_t(unsigned int, sel,
++				      mt6375_chg_ranges[r].max_sel), val);
++}
++
++static int mt6375_set_range(struct mt6375_chg *chg, int r, u32 val)
++{
++	unsigned int sel;
++
++	linear_range_get_selector_within(&mt6375_chg_ranges[r], val, &sel);
++	return regmap_field_write(chg->fields[mt6375_range_fields[r]], sel);
++}
++
++/* The OTG boost changes four hidden buck settings, like the vendor's set_boost_param() */
++static int mt6375_hidden_mode(struct mt6375_chg *chg, bool on)
++{
++	int ret = 0;
++
++	mutex_lock(&chg->hm_lock);
++	if (on && chg->hm_count++ == 0)
++		ret = regmap_write(chg->regmap, MT6375_REG_TM_PAS_CODE1, 0x69);
++	else if (!on && chg->hm_count > 0 && --chg->hm_count == 0)
++		ret = regmap_write(chg->regmap, MT6375_REG_TM_PAS_CODE1, 0x00);
++	mutex_unlock(&chg->hm_lock);
++	return ret;
++}
++
++static int mt6375_boost_param(struct mt6375_chg *chg, bool boost)
++{
++	static const struct { u16 reg; u8 mask, buck, boost; } p[] = {
++		{ MT6375_REG_CHG_TOP2,		GENMASK(7, 6), 0x01, 0x00 },	/* clock frequency */
++		{ MT6375_REG_CHG_DUMY0,		GENMASK(1, 0), 0x00, 0x03 },	/* comp clamp */
++		{ MT6375_REG_CHG_HD_BUCK5,	GENMASK(7, 6), 0x01, 0x03 },	/* ramp offset */
++		{ MT6375_REG_CHG_VSYS,		BIT(7),	       0x01, 0x00 },	/* bleed discharge */
++	};
++	int i, ret;
++
++	ret = mt6375_hidden_mode(chg, true);
++	if (ret)
++		return ret;
++	for (i = 0; i < ARRAY_SIZE(p) && !ret; i++)
++		ret = regmap_update_bits(chg->regmap, p[i].reg, p[i].mask,
++					 (boost ? p[i].boost : p[i].buck) << __ffs(p[i].mask));
++	mt6375_hidden_mode(chg, false);
++	return ret;
++}
++
++static int mt6375_otg_enable(struct regulator_dev *rdev)
++{
++	struct mt6375_chg *chg = rdev_get_drvdata(rdev);
++	int ret;
++
++	ret = mt6375_boost_param(chg, true);
++	if (ret)
++		return ret;
++	ret = regulator_enable_regmap(rdev);
++	if (ret)
++		mt6375_boost_param(chg, false);
++	return ret;
++}
++
++static int mt6375_otg_disable(struct regulator_dev *rdev)
++{
++	struct mt6375_chg *chg = rdev_get_drvdata(rdev);
++	int ret;
++
++	ret = regulator_disable_regmap(rdev);
++	if (ret)
++		return ret;
++	return mt6375_boost_param(chg, false);
++}
++
++static const struct regulator_ops mt6375_otg_ops = {
++	.enable			= mt6375_otg_enable,
++	.disable		= mt6375_otg_disable,
++	.is_enabled		= regulator_is_enabled_regmap,
++	.list_voltage		= regulator_list_voltage_linear,
++	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
++	.get_voltage_sel	= regulator_get_voltage_sel_regmap,
++	.set_current_limit	= regulator_set_current_limit_regmap,
++	.get_current_limit	= regulator_get_current_limit_regmap,
++};
++
++static const struct regulator_desc mt6375_otg_desc = {
++	.name			= "mt6375-otg-vbus",
++	.of_match		= "usb-otg-vbus",
++	.ops			= &mt6375_otg_ops,
++	.owner			= THIS_MODULE,
++	.type			= REGULATOR_VOLTAGE,
++	.min_uV			= 4850000,
++	.uV_step		= 25000,
++	.n_voltages		= 47,
++	.linear_min_sel		= 20,
++	.vsel_reg		= MT6375_REG_OTG_V,
++	.vsel_mask		= MT6375_OTG_CV_MASK,
++	.curr_table		= mt6375_otg_cc_ua,
++	.n_current_limits	= ARRAY_SIZE(mt6375_otg_cc_ua),
++	.csel_reg		= MT6375_REG_OTG_C,
++	.csel_mask		= MT6375_OTG_CC_MASK,
++	.enable_reg		= MT6375_REG_CHG_TOP1,
++	.enable_mask		= MT6375_OTG_EN,
++};
++
++static int mt6375_bc12(struct mt6375_chg *chg, bool en)
++{
++	return regmap_field_write(chg->fields[F_BC12_EN], en);
++}
++
++/* Input current for the detected port, as the vendor charger framework sets it */
++static void mt6375_apply_port(struct mt6375_chg *chg, unsigned int port)
++{
++	u32 aicr;
++
++	switch (port) {
++	case PORT_STAT_SDP:
++		chg->usb_type = POWER_SUPPLY_USB_TYPE_SDP;
++		aicr = 500000;
++		break;
++	case PORT_STAT_CDP:
++		chg->usb_type = POWER_SUPPLY_USB_TYPE_CDP;
++		aicr = 1500000;
++		break;
++	case PORT_STAT_DCP:
++	case PORT_STAT_APPLE_5W:
++	case PORT_STAT_APPLE_10W:
++	case PORT_STAT_APPLE_12W:
++	case PORT_STAT_SAMSUNG:
++		chg->usb_type = POWER_SUPPLY_USB_TYPE_DCP;
++		aicr = 2000000;
++		break;
++	case PORT_STAT_UNKNOWN_TA:
++		chg->usb_type = POWER_SUPPLY_USB_TYPE_DCP;
++		aicr = 1000000;
++		break;
++	default:
++		chg->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
++		return;
++	}
++	mt6375_set_range(chg, R_AICR, aicr);
++	dev_info(chg->dev, "port %u: input limit %u mA\n", port, aicr / 1000);
++}
++
++/* Attach (power ready), detach and BC1.2 done all end up here */
++static void mt6375_bc12_work(struct work_struct *work)
++{
++	struct mt6375_chg *chg = container_of(work, struct mt6375_chg, bc12_work);
++	unsigned int rdy = 0, port = PORT_STAT_NOINFO, bc12_en = 0;
++
++	mutex_lock(&chg->lock);
++	regmap_field_read(chg->fields[F_ST_PWR_RDY], &rdy);
++	if (!rdy) {
++		chg->online = false;
++		chg->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
++		mt6375_bc12(chg, false);
++		goto out;
++	}
++	chg->online = true;
++	regmap_field_read(chg->fields[F_BC12_EN], &bc12_en);
++	regmap_field_read(chg->fields[F_PORT_STAT], &port);
++	if (port == PORT_STAT_NOINFO) {
++		if (!bc12_en)
++			mt6375_bc12(chg, true);	/* start; fl_bc12_dn comes back here */
++		goto out;
++	}
++	mt6375_apply_port(chg, port);
++	/* a DCP keeps D+/D- shorted only while detection is on; a USB host needs the PHY */
++	if (port == PORT_STAT_SDP || port == PORT_STAT_CDP)
++		mt6375_bc12(chg, false);
++out:
++	mutex_unlock(&chg->lock);
++	power_supply_changed(chg->psy);
++}
++
++static irqreturn_t mt6375_attach_irq(int irq, void *data)
++{
++	struct mt6375_chg *chg = data;
++
++	schedule_work(&chg->bc12_work);
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t mt6375_event_irq(int irq, void *data)
++{
++	struct mt6375_chg *chg = data;
++
++	power_supply_changed(chg->psy);
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t mt6375_fault_irq(int irq, void *data)
++{
++	struct mt6375_chg *chg = data;
++
++	dev_warn(chg->dev, "charger fault (irq %d)\n", irq);
++	power_supply_changed(chg->psy);
++	return IRQ_HANDLED;
++}
++
++static int mt6375_get_status(struct mt6375_chg *chg, int *status)
++{
++	unsigned int stat, en;
++	int ret;
++
++	if (!chg->online) {
++		*status = POWER_SUPPLY_STATUS_DISCHARGING;
++		return 0;
++	}
++	ret = regmap_field_read(chg->fields[F_IC_STAT], &stat);
++	if (!ret)
++		ret = regmap_field_read(chg->fields[F_CHG_EN], &en);
++	if (ret)
++		return ret;
++	switch (stat) {
++	case CHG_STAT_OTG:
++		*status = POWER_SUPPLY_STATUS_DISCHARGING;
++		break;
++	case CHG_STAT_TRICKLE:
++	case CHG_STAT_PRE:
++	case CHG_STAT_FAST:
++	case CHG_STAT_EOC:
++	case CHG_STAT_BKGND:
++		*status = en ? POWER_SUPPLY_STATUS_CHARGING : POWER_SUPPLY_STATUS_NOT_CHARGING;
++		break;
++	case CHG_STAT_DONE:
++		*status = POWER_SUPPLY_STATUS_FULL;
++		break;
++	default:
++		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
++		break;
++	}
++	return 0;
++}
++
++static int mt6375_get_charge_type(struct mt6375_chg *chg, int *type)
++{
++	unsigned int stat;
++	int ret;
++
++	ret = regmap_field_read(chg->fields[F_IC_STAT], &stat);
++	if (ret)
++		return ret;
++	switch (stat) {
++	case CHG_STAT_TRICKLE:
++	case CHG_STAT_PRE:
++		*type = POWER_SUPPLY_CHARGE_TYPE_TRICKLE;
++		break;
++	case CHG_STAT_FAST:
++		*type = POWER_SUPPLY_CHARGE_TYPE_FAST;
++		break;
++	case CHG_STAT_EOC:
++	case CHG_STAT_BKGND:
++		*type = POWER_SUPPLY_CHARGE_TYPE_STANDARD;
++		break;
++	default:
++		*type = POWER_SUPPLY_CHARGE_TYPE_NONE;
++		break;
++	}
++	return 0;
++}
++
++static int mt6375_psy_get(struct power_supply *psy, enum power_supply_property psp,
++			  union power_supply_propval *val)
++{
++	struct mt6375_chg *chg = power_supply_get_drvdata(psy);
++	u32 v = 0;
++	int ret = 0;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_ONLINE:
++		val->intval = chg->online;
++		return 0;
++	case POWER_SUPPLY_PROP_STATUS:
++		return mt6375_get_status(chg, &val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_TYPE:
++		return mt6375_get_charge_type(chg, &val->intval);
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
++		ret = mt6375_get_range(chg, R_CC, &v);
++		break;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
++		val->intval = chg->ichg_max;
++		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
++		ret = mt6375_get_range(chg, R_CV, &v);
++		break;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
++		val->intval = chg->cv_max;
++		return 0;
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		ret = mt6375_get_range(chg, R_AICR, &v);
++		break;
++	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT:
++		ret = mt6375_get_range(chg, R_MIVR, &v);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT:
++		ret = mt6375_get_range(chg, R_IEOC, &v);
++		break;
++	case POWER_SUPPLY_PROP_USB_TYPE:
++		val->intval = chg->usb_type;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++	val->intval = v;
++	return ret;
++}
++
++static int mt6375_psy_set(struct power_supply *psy, enum power_supply_property psp,
++			  const union power_supply_propval *val)
++{
++	struct mt6375_chg *chg = power_supply_get_drvdata(psy);
++
++	if (val->intval < 0)
++		return -EINVAL;
++	switch (psp) {
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
++		return mt6375_set_range(chg, R_CC, min_t(u32, val->intval, chg->ichg_max));
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
++		return mt6375_set_range(chg, R_CV, min_t(u32, val->intval, chg->cv_max));
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		return mt6375_set_range(chg, R_AICR, val->intval);
++	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT:
++		return mt6375_set_range(chg, R_MIVR, val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT:
++		return mt6375_set_range(chg, R_IEOC, val->intval);
++	default:
++		return -EINVAL;
++	}
++}
++
++static int mt6375_psy_writeable(struct power_supply *psy, enum power_supply_property psp)
++{
++	switch (psp) {
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT:
++	case POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT:
++		return 1;
++	default:
++		return 0;
++	}
++}
++
++static const enum power_supply_property mt6375_psy_props[] = {
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_CHARGE_TYPE,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++	POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT,
++	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
++	POWER_SUPPLY_PROP_USB_TYPE,
++};
++
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
++static const enum power_supply_usb_type mt6375_usb_types[] = {
++	POWER_SUPPLY_USB_TYPE_UNKNOWN, POWER_SUPPLY_USB_TYPE_SDP,
++	POWER_SUPPLY_USB_TYPE_CDP, POWER_SUPPLY_USB_TYPE_DCP,
++};
++#endif
++
++/*
++ * Charge limits from the monitored battery (constant-charge-voltage-max-microvolt,
++ * constant-charge-current-max-microamp, charge-term-current-microamp), else the vendor
++ * defaults; the rest as the vendor device tree of the phone sets it.
++ */
++static int mt6375_init_settings(struct mt6375_chg *chg)
++{
++	struct power_supply_battery_info *bat;
++	u32 ichg = 2000000, cv = 4200000, ieoc = 500000;
++	int ret;
++
++	if (!power_supply_get_battery_info(chg->psy, &bat)) {
++		if (bat->constant_charge_current_max_ua > 0)
++			ichg = bat->constant_charge_current_max_ua;
++		if (bat->constant_charge_voltage_max_uv > 0)
++			cv = bat->constant_charge_voltage_max_uv;
++		if (bat->charge_term_current_ua > 0)
++			ieoc = bat->charge_term_current_ua;
++	}
++	chg->ichg_max = ichg;
++	chg->cv_max = cv;
++
++	ret = regmap_field_write(chg->fields[F_AICC_ONESHOT], 1);
++	ret = ret ?: regmap_field_write(chg->fields[F_BC12_EN], 0);
++	ret = ret ?: regmap_field_write(chg->fields[F_BC12_VBUS_EN_OPT], 1);
++	ret = ret ?: regmap_field_write(chg->fields[F_ILIM_EN], 0);
++	ret = ret ?: regmap_field_write(chg->fields[F_WDT_EN], 0);	/* saves 1 mA */
++	ret = ret ?: mt6375_set_range(chg, R_CC, ichg);
++	ret = ret ?: mt6375_set_range(chg, R_CV, cv);
++	ret = ret ?: mt6375_set_range(chg, R_IEOC, ieoc);
++	ret = ret ?: mt6375_set_range(chg, R_MIVR, 4400000);
++	ret = ret ?: regmap_field_write(chg->fields[F_VREC], 0);		/* recharge 100 mV under CV */
++	ret = ret ?: regmap_field_write(chg->fields[F_VBUS_OV], 3);	/* 14.5 V */
++	ret = ret ?: regmap_field_write(chg->fields[F_TE], 1);		/* end of charge */
++	ret = ret ?: regmap_field_write(chg->fields[F_CHG_TMR], 1);	/* 10 h */
++	ret = ret ?: regmap_field_write(chg->fields[F_CHG_TMR_EN], 1);
++	ret = ret ?: regmap_field_write(chg->fields[F_IRCMP_R], 1);	/* 16.7 mOhm */
++	ret = ret ?: regmap_field_write(chg->fields[F_IRCMP_V], 1);	/* 32 mV */
++	ret = ret ?: regmap_field_write(chg->fields[F_OTG_LBP], 5);	/* 2.8 V */
++	ret = ret ?: regmap_field_write(chg->fields[F_HZ], 0);
++	ret = ret ?: regmap_field_write(chg->fields[F_CHG_EN], 1);
++	return ret;
++}
++
++static int mt6375_request_irqs(struct mt6375_chg *chg, struct platform_device *pdev)
++{
++	static const struct {
++		const char *name;
++		irq_handler_t handler;
++	} irqs[] = {
++		{ "fl_pwr_rdy", mt6375_attach_irq },
++		{ "fl_detach", mt6375_attach_irq },
++		{ "fl_bc12_dn", mt6375_attach_irq },
++		{ "fl_vbus_ov", mt6375_fault_irq },
++		{ "fl_chg_tout", mt6375_fault_irq },
++		{ "fl_wdt", mt6375_event_irq },
++	};
++	int i, irq, ret;
++
++	for (i = 0; i < ARRAY_SIZE(irqs); i++) {
++		irq = platform_get_irq_byname(pdev, irqs[i].name);
++		if (irq < 0)
++			return irq;
++		ret = devm_request_threaded_irq(chg->dev, irq, NULL, irqs[i].handler,
++						IRQF_ONESHOT, irqs[i].name, chg);
++		if (ret)
++			return dev_err_probe(chg->dev, ret, "cannot request %s\n", irqs[i].name);
++	}
++	return 0;
++}
++
++static int mt6375_chg_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct power_supply_config psy_cfg = {};
++	struct regulator_config reg_cfg = {};
++	struct regulator_dev *rdev;
++	struct mt6375_chg *chg;
++	int i, ret;
++
++	chg = devm_kzalloc(dev, sizeof(*chg), GFP_KERNEL);
++	if (!chg)
++		return -ENOMEM;
++	chg->dev = dev;
++	mutex_init(&chg->lock);
++	mutex_init(&chg->hm_lock);
++	INIT_WORK(&chg->bc12_work, mt6375_bc12_work);
++	platform_set_drvdata(pdev, chg);
++
++	chg->regmap = dev_get_regmap(dev->parent, NULL);
++	if (!chg->regmap)
++		return dev_err_probe(dev, -ENODEV, "no regmap from the MT6375 core\n");
++	for (i = 0; i < F_MAX; i++) {
++		chg->fields[i] = devm_regmap_field_alloc(dev, chg->regmap, mt6375_chg_fields[i]);
++		if (IS_ERR(chg->fields[i]))
++			return dev_err_probe(dev, PTR_ERR(chg->fields[i]), "regmap field %d\n", i);
++	}
++
++	chg->psy_desc.name = "mt6375-charger";
++	chg->psy_desc.type = POWER_SUPPLY_TYPE_USB;
++	chg->psy_desc.properties = mt6375_psy_props;
++	chg->psy_desc.num_properties = ARRAY_SIZE(mt6375_psy_props);
++	chg->psy_desc.get_property = mt6375_psy_get;
++	chg->psy_desc.set_property = mt6375_psy_set;
++	chg->psy_desc.property_is_writeable = mt6375_psy_writeable;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
++	chg->psy_desc.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) | BIT(POWER_SUPPLY_USB_TYPE_SDP) |
++				  BIT(POWER_SUPPLY_USB_TYPE_CDP) | BIT(POWER_SUPPLY_USB_TYPE_DCP);
++#else
++	chg->psy_desc.usb_types = mt6375_usb_types;
++	chg->psy_desc.num_usb_types = ARRAY_SIZE(mt6375_usb_types);
++#endif
++	psy_cfg.drv_data = chg;
++	psy_cfg.fwnode = dev_fwnode(dev);
++	chg->psy = devm_power_supply_register(dev, &chg->psy_desc, &psy_cfg);
++	if (IS_ERR(chg->psy))
++		return dev_err_probe(dev, PTR_ERR(chg->psy), "cannot register the power supply\n");
++
++	ret = mt6375_init_settings(chg);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot apply the charger settings\n");
++
++	reg_cfg.dev = dev;
++	reg_cfg.regmap = chg->regmap;
++	reg_cfg.driver_data = chg;
++	rdev = devm_regulator_register(dev, &mt6375_otg_desc, &reg_cfg);
++	if (IS_ERR(rdev))
++		return dev_err_probe(dev, PTR_ERR(rdev), "cannot register the OTG regulator\n");
++
++	ret = mt6375_request_irqs(chg, pdev);
++	if (ret)
++		return ret;
++
++	schedule_work(&chg->bc12_work);	/* a cable that is already in */
++	dev_info(dev, "charge up to %u mA / %u mV\n", chg->ichg_max / 1000, chg->cv_max / 1000);
++	return 0;
++}
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
++static void mt6375_chg_remove(struct platform_device *pdev)
++#else
++static int mt6375_chg_remove(struct platform_device *pdev)
++#endif
++{
++	struct mt6375_chg *chg = platform_get_drvdata(pdev);
++
++	cancel_work_sync(&chg->bc12_work);
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
++	return 0;
++#endif
++}
++
++static const struct of_device_id mt6375_chg_of_match[] = {
++	{ .compatible = "mediatek,mt6375-chg" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6375_chg_of_match);
++
++static struct platform_driver mt6375_chg_driver = {
++	.driver = {
++		.name = "mt6375-charger",
++		.of_match_table = mt6375_chg_of_match,
++	},
++	.probe = mt6375_chg_probe,
++	.remove = mt6375_chg_remove,
++};
++module_platform_driver(mt6375_chg_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6375 charger (CMF Phone 1)");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/power/supply/mt6375-gauge.c b/drivers/power/supply/mt6375-gauge.c
+new file mode 100644
+index 000000000..a0e7a71e5
+--- /dev/null
++++ b/drivers/power/supply/mt6375-gauge.c
+@@ -0,0 +1,424 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6375 fuel gauge (CMF Phone 1 / Tetris).
++ *
++ * A cell of the MT6375 core (mainline/drivers/mfd/mt6375.c). The hardware part follows the
++ * vendor drivers/power/nt_supply/mt6375-gauge.c: the gauge's ADC measures the current over
++ * the sense resistor (signed 16 bit, 610.352 uA per LSB at 20 mOhm) and integrates it into a
++ * coulomb counter ("CAR", signed 32 bit, 0.085 uAh per LSB). Both are read under the gauge's
++ * latch. The battery voltage comes from the charger ADC (io-channel "vbat").
++ *
++ * The state of charge is our own, much simpler than the vendor's GM3.0 algorithm
++ * (mtk_battery_algo.c): coulomb counting between anchors.
++ *
++ * - At probe the charge is estimated from the open-circuit voltage: VBAT corrected by the
++ *   current times the battery's internal resistance, looked up in the battery's OCV table.
++ * - Every poll the charge moves with the coulomb counter.
++ * - At rest (|I| < 50 mA for 30 min) the voltage is close to the OCV again; a quarter of
++ *   the difference to the OCV estimate is taken over, so errors fade without jumps.
++ * - End of charge (VBAT >= CV - 90 mV, current between -50 and 150 mA for 3 min) anchors at
++ *   100 %; VBAT below voltage-min-design for 30 s anchors at 1 %. An error in the estimate
++ *   can't stay for good (the lesson from the vendor kernel, patch 0005).
++ * - Between an anchor and the next full anchor the counted charge gives the real capacity;
++ *   it is learnt within 70..110 % of the design capacity.
++ *
++ * Left out: the vendor's temperature-dependent profiles, ZCV/NAG interrupts, the battery
++ * cycle counter, and the battery temperature (it needs the HK auxadc, no driver yet).
++ */
++
++#include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/devm-helpers.h>
++#include <linux/iio/consumer.h>
++#include <linux/kernel.h>
++#include <linux/math64.h>
++#include <linux/minmax.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/power_supply.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/version.h>
++#include <linux/workqueue.h>
++
++#define MT6375_REG_FGADC_CON2	0x26F
++#define MT6375_LATCHDATA_ST	BIT(7)
++#define MT6375_REG_FGADC_CON3	0x270
++#define MT6375_SW_CLEAR		BIT(3)
++#define MT6375_SW_READ_PRE	BIT(0)
++#define MT6375_REG_FGADC_CAR	0x278	/* 4 bytes, little endian */
++#define MT6375_REG_FGADC_CUR	0x2E7	/* 2 bytes, little endian */
++
++#define MT6375_CUR_NA_PER_LSB	610352	/* 20 mOhm sense resistor */
++#define MT6375_CAR_PUAH_PER_LSB	85000	/* pico-Ah: 0.085 uAh */
++
++#define POLL_MS			10000
++#define REST_UA			50000
++#define REST_POLLS		(30 * 60 * 1000 / POLL_MS)
++#define FULL_POLLS		(3 * 60 * 1000 / POLL_MS)
++#define EMPTY_POLLS		(30 * 1000 / POLL_MS)
++#define FULL_BELOW_CV_UV	90000
++#define FULL_MAX_UA		150000
++#define FULL_MIN_UA		(-50000)
++#define DEFAULT_RBAT_UOHM	150000
++
++struct mt6375_gauge {
++	struct device *dev;
++	struct regmap *regmap;
++	struct iio_channel *vbat;
++	struct power_supply *psy;
++	struct power_supply_battery_info *info;
++	struct delayed_work work;
++	/* the charge state below, shared by the poll and property reads */
++	struct mutex lock;
++
++	s64 full_uah;		/* capacity: design, or learnt */
++	s64 charge_uah;		/* remaining charge */
++	s64 car_uah;		/* coulomb counter at the last poll */
++	int rest_polls, full_polls, empty_polls;
++	bool full;		/* anchored full and not discharged since */
++	bool charging;
++	bool ready;		/* the battery data and the first estimate are there */
++	/* the last anchor, for learning the capacity */
++	bool anchored;
++	s64 anchor_car_uah;
++	s64 anchor_charge_uah;
++	int capacity;		/* last reported, to notify on change */
++};
++
++/* Latch the gauge's counters, read them, release the latch (as the vendor does) */
++static int mt6375_gauge_read(struct mt6375_gauge *g, unsigned int reg, void *buf, size_t len)
++{
++	unsigned int st;
++	int ret, ret2;
++
++	ret = regmap_update_bits(g->regmap, MT6375_REG_FGADC_CON3,
++				 MT6375_SW_READ_PRE | MT6375_SW_CLEAR, MT6375_SW_READ_PRE);
++	if (ret)
++		return ret;
++	ret = regmap_read_poll_timeout(g->regmap, MT6375_REG_FGADC_CON2, st,
++				       st & MT6375_LATCHDATA_ST, 50, 1000);
++	if (!ret)
++		ret = regmap_raw_read(g->regmap, reg, buf, len);
++
++	ret2 = regmap_update_bits(g->regmap, MT6375_REG_FGADC_CON3,
++				  MT6375_SW_READ_PRE | MT6375_SW_CLEAR, MT6375_SW_CLEAR);
++	if (!ret2)
++		ret2 = regmap_read_poll_timeout(g->regmap, MT6375_REG_FGADC_CON2, st,
++						!(st & MT6375_LATCHDATA_ST), 50, 1000);
++	regmap_update_bits(g->regmap, MT6375_REG_FGADC_CON3, MT6375_SW_CLEAR, 0);
++	return ret ? ret : ret2;
++}
++
++static int mt6375_gauge_current(struct mt6375_gauge *g, int *ua)
++{
++	__le16 raw;
++	int ret = mt6375_gauge_read(g, MT6375_REG_FGADC_CUR, &raw, sizeof(raw));
++
++	if (ret)
++		return ret;
++	*ua = div_s64((s64)(s16)le16_to_cpu(raw) * MT6375_CUR_NA_PER_LSB, 1000);
++	return 0;
++}
++
++static int mt6375_gauge_car(struct mt6375_gauge *g, s64 *uah)
++{
++	__le32 raw;
++	int ret = mt6375_gauge_read(g, MT6375_REG_FGADC_CAR, &raw, sizeof(raw));
++
++	if (ret)
++		return ret;
++	*uah = div_s64((s64)(s32)le32_to_cpu(raw) * MT6375_CAR_PUAH_PER_LSB, 1000000);
++	return 0;
++}
++
++static int mt6375_gauge_vbat(struct mt6375_gauge *g, int *uv)
++{
++	int mv, ret = iio_read_channel_processed(g->vbat, &mv);
++
++	if (ret < 0)
++		return ret;
++	*uv = mv * 1000;
++	return 0;
++}
++
++static int mt6375_gauge_ocv_charge(struct mt6375_gauge *g, int vbat_uv, int ua, s64 *uah)
++{
++	int rbat = g->info->factory_internal_resistance_uohm > 0 ?
++		   g->info->factory_internal_resistance_uohm : DEFAULT_RBAT_UOHM;
++	/* the current is positive while charging: the terminal voltage is above the OCV */
++	int ocv = vbat_uv - (int)div_s64((s64)ua * rbat, 1000000);
++	int pct = power_supply_batinfo_ocv2cap(g->info, ocv, 25);
++
++	if (pct < 0)
++		return pct;
++	*uah = div_s64(g->full_uah * pct, 100);
++	return 0;
++}
++
++static int mt6375_gauge_capacity(struct mt6375_gauge *g)
++{
++	int pct = (int)div64_s64(g->charge_uah * 100 + g->full_uah / 2, g->full_uah);
++
++	/* while charging, 100 % only once the charger has finished */
++	if (g->charging && !g->full)
++		pct = min(pct, 99);
++	return clamp(pct, 0, 100);
++}
++
++static void mt6375_gauge_anchor(struct mt6375_gauge *g, s64 charge_uah, bool learn)
++{
++	/* the charge counted since the last anchor tells the real capacity */
++	if (learn && g->anchored) {
++		s64 counted = g->car_uah - g->anchor_car_uah;
++		s64 span = g->full_uah - g->anchor_charge_uah;
++
++		/* only from a long enough charge: at least half the capacity */
++		if (counted > 0 && span > g->full_uah / 2) {
++			s64 design = g->info->charge_full_design_uah;
++			s64 learnt = div64_s64(counted * g->full_uah, span);
++
++			learnt = clamp_t(s64, learnt, design * 7 / 10, design * 11 / 10);
++			dev_info(g->dev, "capacity learnt: %lld mAh\n", div_s64(learnt, 1000));
++			g->full_uah = learnt;
++			charge_uah = learnt;
++		}
++	}
++	g->charge_uah = clamp_t(s64, charge_uah, 0, g->full_uah);
++	g->anchored = true;
++	g->anchor_car_uah = g->car_uah;
++	g->anchor_charge_uah = g->charge_uah;
++}
++
++static void mt6375_gauge_poll(struct work_struct *work)
++{
++	struct mt6375_gauge *g = container_of(work, struct mt6375_gauge, work.work);
++	int ua, uv, cv, cap;
++	s64 car;
++
++	if (mt6375_gauge_current(g, &ua) || mt6375_gauge_car(g, &car) ||
++	    mt6375_gauge_vbat(g, &uv)) {
++		dev_warn_ratelimited(g->dev, "cannot read the gauge\n");
++		goto out;
++	}
++
++	mutex_lock(&g->lock);
++	g->charge_uah = clamp_t(s64, g->charge_uah + car - g->car_uah, 0, g->full_uah);
++	g->car_uah = car;
++	if (ua < -REST_UA)
++		g->full = false;
++	g->charging = ua > REST_UA / 2;
++
++	/* at rest: pull a quarter of the way towards the OCV estimate */
++	g->rest_polls = abs(ua) < REST_UA ? g->rest_polls + 1 : 0;
++	if (g->rest_polls >= REST_POLLS) {
++		s64 ocv_uah;
++
++		g->rest_polls = 0;
++		if (!g->full && !mt6375_gauge_ocv_charge(g, uv, ua, &ocv_uah))
++			mt6375_gauge_anchor(g, g->charge_uah + (ocv_uah - g->charge_uah) / 4,
++					    false);
++	}
++
++	/* end of charge */
++	cv = g->info->constant_charge_voltage_max_uv > 0 ?
++	     g->info->constant_charge_voltage_max_uv : 4400000 + FULL_BELOW_CV_UV;
++	if (uv >= cv - FULL_BELOW_CV_UV && ua > FULL_MIN_UA && ua < FULL_MAX_UA)
++		g->full_polls++;
++	else
++		g->full_polls = 0;
++	if (g->full_polls == FULL_POLLS) {
++		mt6375_gauge_anchor(g, g->full_uah, true);
++		g->full = true;
++	}
++
++	/* empty, whatever the count says */
++	if (g->info->voltage_min_design_uv > 0 && uv < g->info->voltage_min_design_uv)
++		g->empty_polls++;
++	else
++		g->empty_polls = 0;
++	if (g->empty_polls == EMPTY_POLLS && g->charge_uah > g->full_uah / 100)
++		mt6375_gauge_anchor(g, g->full_uah / 100, false);
++
++	cap = mt6375_gauge_capacity(g);
++	mutex_unlock(&g->lock);
++	if (cap != g->capacity) {
++		g->capacity = cap;
++		power_supply_changed(g->psy);
++	}
++out:
++	schedule_delayed_work(&g->work, msecs_to_jiffies(POLL_MS));
++}
++
++static const enum power_supply_property mt6375_gauge_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_CHARGE_NOW,
++	POWER_SUPPLY_PROP_CHARGE_FULL,
++	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
++	POWER_SUPPLY_PROP_CHARGE_COUNTER,
++	POWER_SUPPLY_PROP_SCOPE,
++};
++
++static int mt6375_gauge_get(struct power_supply *psy, enum power_supply_property psp,
++			    union power_supply_propval *val)
++{
++	struct mt6375_gauge *g = power_supply_get_drvdata(psy);
++	int ret = 0, ua;
++
++	if (!READ_ONCE(g->ready))
++		return -ENODATA;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		ret = mt6375_gauge_current(g, &ua);
++		if (ret)
++			break;
++		if (g->full)
++			val->intval = POWER_SUPPLY_STATUS_FULL;
++		else if (ua > REST_UA / 2)
++			val->intval = POWER_SUPPLY_STATUS_CHARGING;
++		else if (ua < -REST_UA / 2)
++			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
++		else
++			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
++		break;
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = 1;
++		break;
++	case POWER_SUPPLY_PROP_TECHNOLOGY:
++		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		ret = mt6375_gauge_vbat(g, &val->intval);
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		ret = mt6375_gauge_current(g, &val->intval);
++		break;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		mutex_lock(&g->lock);
++		val->intval = mt6375_gauge_capacity(g);
++		mutex_unlock(&g->lock);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_NOW:
++		mutex_lock(&g->lock);
++		val->intval = (int)g->charge_uah;
++		mutex_unlock(&g->lock);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_FULL:
++		mutex_lock(&g->lock);
++		val->intval = (int)g->full_uah;
++		mutex_unlock(&g->lock);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
++		val->intval = g->info->charge_full_design_uah;
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_COUNTER: {
++		s64 car;
++
++		ret = mt6375_gauge_car(g, &car);
++		val->intval = (int)car;
++		break;
++	}
++	case POWER_SUPPLY_PROP_SCOPE:
++		val->intval = POWER_SUPPLY_SCOPE_SYSTEM;
++		break;
++	default:
++		ret = -EINVAL;
++	}
++	return ret;
++}
++
++static const struct power_supply_desc mt6375_gauge_desc = {
++	.name = "mt6375-battery",
++	.type = POWER_SUPPLY_TYPE_BATTERY,
++	.properties = mt6375_gauge_props,
++	.num_properties = ARRAY_SIZE(mt6375_gauge_props),
++	.get_property = mt6375_gauge_get,
++};
++
++static int mt6375_gauge_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct power_supply_config cfg = {};
++	struct mt6375_gauge *g;
++	int ret, ua, uv;
++	s64 charge;
++
++	g = devm_kzalloc(dev, sizeof(*g), GFP_KERNEL);
++	if (!g)
++		return -ENOMEM;
++	g->dev = dev;
++	mutex_init(&g->lock);
++
++	g->regmap = dev_get_regmap(dev->parent, NULL);
++	if (!g->regmap)
++		return dev_err_probe(dev, -ENODEV, "no regmap from the MT6375 core\n");
++
++	g->vbat = devm_iio_channel_get(dev, "vbat");
++	if (IS_ERR(g->vbat))
++		return dev_err_probe(dev, PTR_ERR(g->vbat), "no vbat channel\n");
++
++	cfg.drv_data = g;
++	cfg.fwnode = dev_fwnode(dev);
++	g->psy = devm_power_supply_register(dev, &mt6375_gauge_desc, &cfg);
++	if (IS_ERR(g->psy))
++		return dev_err_probe(dev, PTR_ERR(g->psy), "cannot register the battery\n");
++
++	ret = power_supply_get_battery_info(g->psy, &g->info);
++	if (ret)
++		return dev_err_probe(dev, ret, "no monitored-battery\n");
++	if (g->info->charge_full_design_uah <= 0 || !g->info->ocv_table_size[0])
++		return dev_err_probe(dev, -EINVAL,
++				     "the battery needs charge-full-design and an OCV table\n");
++	g->full_uah = g->info->charge_full_design_uah;
++
++	ret = mt6375_gauge_current(g, &ua);
++	if (!ret)
++		ret = mt6375_gauge_car(g, &g->car_uah);
++	if (!ret)
++		ret = mt6375_gauge_vbat(g, &uv);
++	if (!ret)
++		ret = mt6375_gauge_ocv_charge(g, uv, ua, &charge);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot read the gauge\n");
++	g->charging = ua > REST_UA / 2;
++	mt6375_gauge_anchor(g, charge, false);
++	g->capacity = mt6375_gauge_capacity(g);
++	WRITE_ONCE(g->ready, true);
++	dev_info(dev, "%d mV, %d mA: %d %% of %lld mAh\n", uv / 1000, ua / 1000, g->capacity,
++		 div_s64(g->full_uah, 1000));
++
++	ret = devm_delayed_work_autocancel(dev, &g->work, mt6375_gauge_poll);
++	if (ret)
++		return ret;
++	schedule_delayed_work(&g->work, msecs_to_jiffies(POLL_MS));
++	return 0;
++}
++
++static const struct of_device_id mt6375_gauge_of_match[] = {
++	{ .compatible = "mediatek,mt6375-gauge" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6375_gauge_of_match);
++
++static struct platform_driver mt6375_gauge_driver = {
++	.driver = {
++		.name = "mt6375-gauge",
++		.of_match_table = mt6375_gauge_of_match,
++	},
++	.probe = mt6375_gauge_probe,
++};
++module_platform_driver(mt6375_gauge_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6375 fuel gauge");
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
++MODULE_IMPORT_NS("IIO_CONSUMER");
++#endif
++MODULE_LICENSE("GPL");
+diff --git a/drivers/usb/typec/tcpm/Kconfig b/drivers/usb/typec/tcpm/Kconfig
+index 00baa7503..849428476 100644
+--- a/drivers/usb/typec/tcpm/Kconfig
++++ b/drivers/usb/typec/tcpm/Kconfig
+@@ -35,6 +35,16 @@ config TYPEC_MT6360
+ 	  USB Type-C. It works with Type-C Port Controller Manager
+ 	  to provide USB PD and USB Type-C functionalities.
+ 
++config TYPEC_TCPCI_MT6375
++	tristate "MediaTek MT6375 Type-C driver"
++	depends on MFD_MT6375
++	help
++	  Say Y or M for the USB Type-C port controller of the MediaTek
++	  MT6375 SubPMIC, on the TCPCI core.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called tcpci_mt6375.
++
+ config TYPEC_TCPCI_MT6370
+ 	tristate "MediaTek MT6370 Type-C driver"
+ 	depends on MFD_MT6370
+diff --git a/drivers/usb/typec/tcpm/Makefile b/drivers/usb/typec/tcpm/Makefile
+index 7a8cad0c0..860dd95d7 100644
+--- a/drivers/usb/typec/tcpm/Makefile
++++ b/drivers/usb/typec/tcpm/Makefile
+@@ -7,6 +7,7 @@ obj-$(CONFIG_TYPEC_TCPCI)		+= tcpci.o
+ obj-$(CONFIG_TYPEC_RT1711H)		+= tcpci_rt1711h.o
+ obj-$(CONFIG_TYPEC_MT6360)		+= tcpci_mt6360.o
+ obj-$(CONFIG_TYPEC_TCPCI_MT6370)	+= tcpci_mt6370.o
++obj-$(CONFIG_TYPEC_TCPCI_MT6375)	+= tcpci_mt6375.o
+ obj-$(CONFIG_TYPEC_TCPCI_MAXIM)		+= tcpci_maxim.o
+ tcpci_maxim-y				+= tcpci_maxim_core.o maxim_contaminant.o
+ obj-$(CONFIG_TYPEC_QCOM_PMIC)		+= qcom/
+diff --git a/drivers/usb/typec/tcpm/tcpci_mt6375.c b/drivers/usb/typec/tcpm/tcpci_mt6375.c
+new file mode 100644
+index 000000000..5630aea85
+--- /dev/null
++++ b/drivers/usb/typec/tcpm/tcpci_mt6375.c
+@@ -0,0 +1,269 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6375 USB Type-C port controller (CMF Phone 1 / Tetris), on the TCPCI core.
++ *
++ * Mainline-style port of the Type-C part of the vendor
++ * drivers/misc/mediatek/typec/tcpc/tcpc_mt6375.c, built like mainline's tcpci_mt6370.c:
++ * the registers are standard TCPCI (bank 0 of the MT6375 regmap), the vendor driver's
++ * init sequence goes in tcpci_data.init, and the port's alert comes as the core's
++ * "pd_evt" interrupt. Water detection, floating ground and the vendor's own PD stack
++ * are left out; TCPM does the protocol.
++ */
++
++#include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/kernel.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/pm_wakeirq.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++#include <linux/usb/tcpci.h>
++#include <linux/usb/tcpm.h>
++#include <linux/version.h>
++
++#define MT6375_REG_PHYCTRL1	0x80
++#define MT6375_REG_PHYCTRL2	0x81
++#define MT6375_REG_PHYCTRL3	0x82
++#define MT6375_REG_PHYCTRL7	0x86
++#define MT6375_REG_VCONCTRL2	0x8B
++#define MT6375_REG_VCONCTRL3	0x8C
++#define MT6375_REG_SYSCTRL1	0x8F
++#define MT6375_REG_MTMASK1	0x91	/* vendor interrupt masks 1..7 */
++#define MT6375_REG_PHYCTRL9	0xAC
++#define MT6375_REG_SYSCTRL3	0xB0
++#define MT6375_REG_TCPCCTRL1	0xB1
++#define MT6375_REG_TCPCCTRL2	0xB2
++#define MT6375_REG_TCPCCTRL3	0xB3	/* 16 bit, little endian */
++#define MT6375_REG_LPWRCTRL3	0xBB
++#define MT6375_REG_WATCHDOGCTRL	0xBE
++#define MT6375_REG_HILOCTRL9	0xC8
++#define MT6375_REG_SHIELDCTRL1	0xCA
++
++#define MT6375_SW_RESET		0x01
++#define MT6375_VCON_RVPCPEN	BIT(1)
++#define MT6375_VCON_RVPEN	BIT(3)
++#define MT6375_VCON_OVCCEN	BIT(7)
++#define MT6375_VCON_PROTEN	(MT6375_VCON_RVPEN | MT6375_VCON_OVCCEN | MT6375_VCON_RVPCPEN)
++#define MT6375_VCON_OVPEN	BIT(4)
++#define MT6375_VBUSDISCHG_OPT	BIT(6)
++#define MT6375_OPEN40MS_EN	BIT(4)
++#define MT6375_RP_DUTY_30	308	/* DRP duty (dcSRC + 1) / 1024 */
++
++#define MT6375_VENDOR_ID	0x29CF
++#define MT6375_PRODUCT_ID	0x6375
++
++struct mt6375_tcpc {
++	struct device *dev;
++	struct regulator *vbus;
++	struct tcpci *tcpci;
++	struct tcpci_data tcpci_data;
++};
++
++/* The vendor mt6375_tcpc_init() without water detection and floating ground */
++static const struct reg_sequence mt6375_reg_init[] = {
++	REG_SEQ(MT6375_REG_TCPCCTRL1, 0x0A, 0),		/* tTCPCFilter 250 us */
++	REG_SEQ(MT6375_REG_TCPCCTRL2, 0x00, 0),		/* DRP toggle cycle 51.2 ms */
++	REG_SEQ(MT6375_REG_TCPCCTRL3, MT6375_RP_DUTY_30 & 0xff, 0),
++	REG_SEQ(MT6375_REG_TCPCCTRL3 + 1, MT6375_RP_DUTY_30 >> 8, 0),
++	REG_SEQ(MT6375_REG_PHYCTRL1, 0x74, 0),		/* toggle count 7, OSC_FREQ_CFG 1 */
++	REG_SEQ(MT6375_REG_PHYCTRL2, 0x3A, 0),		/* PHY CDR threshold */
++	REG_SEQ(MT6375_REG_PHYCTRL3, 0x82, 0),		/* transition window 43.29 us */
++	REG_SEQ(MT6375_REG_PHYCTRL7, 0x36, 0),		/* BMC decoder idle 17.982 us */
++	REG_SEQ(MT6375_REG_PHYCTRL9, 0x3C, 0),		/* retry period 26.208 us */
++	REG_SEQ(MT6375_REG_VCONCTRL3, 0x11, 0),		/* Vconn current limit, OCP 100 mA, OVP */
++	REG_SEQ(MT6375_REG_HILOCTRL9, 0xAA, 0),		/* HILOCCFILTER 250 us */
++	REG_SEQ(MT6375_REG_LPWRCTRL3, 0xD8, 0),		/* low power LDO 2 V */
++	REG_SEQ(MT6375_REG_SYSCTRL1, 0xB8, 1000),	/* shipping off, autoidle, timeout 6.4 ms */
++};
++
++static int mt6375_tcpc_init(struct tcpci *tcpci, struct tcpci_data *data)
++{
++	struct regmap *regmap = data->regmap;
++	u8 mask[7] = { };
++	int ret;
++
++	ret = regmap_write(regmap, MT6375_REG_SYSCTRL3, MT6375_SW_RESET);
++	if (ret)
++		return ret;
++	usleep_range(1000, 2000);
++
++	ret = regmap_multi_reg_write(regmap, mt6375_reg_init, ARRAY_SIZE(mt6375_reg_init));
++	if (ret)
++		return ret;
++
++	/* the vendor interrupts (water, OTP, VBUS levels) are not used: all masked */
++	ret = regmap_bulk_write(regmap, MT6375_REG_MTMASK1, mask, sizeof(mask));
++	if (ret)
++		return ret;
++
++	/* CC open 40 ms when the PMIC's SYS goes under voltage */
++	ret = regmap_set_bits(regmap, MT6375_REG_SHIELDCTRL1, MT6375_OPEN40MS_EN);
++	if (ret)
++		return ret;
++	/* alert when CCStatus.Looking4Connection changes */
++	ret = regmap_set_bits(regmap, TCPC_TCPC_CTRL, TCPC_TCPC_CTRL_EN_LK4CONN_ALRT);
++	if (ret)
++		return ret;
++	/* auto discharge timer (about 12 mA less), no bleed discharge (about 2 mA less) */
++	ret = regmap_set_bits(regmap, MT6375_REG_WATCHDOGCTRL, MT6375_VBUSDISCHG_OPT);
++	if (ret)
++		return ret;
++	return regmap_clear_bits(regmap, TCPC_POWER_CTRL, TCPC_POWER_CTRL_BLEED_DISCHARGE);
++}
++
++/* Vconn protection on before the TCPCI core switches Vconn on, off after */
++static int mt6375_tcpc_set_vconn(struct tcpci *tcpci, struct tcpci_data *data, bool enable)
++{
++	struct regmap *regmap = data->regmap;
++	int ret;
++
++	if (!enable)
++		return regmap_clear_bits(regmap, MT6375_REG_VCONCTRL2, MT6375_VCON_PROTEN);
++
++	ret = regmap_set_bits(regmap, MT6375_REG_VCONCTRL3, MT6375_VCON_OVPEN);
++	if (ret)
++		return ret;
++	return regmap_set_bits(regmap, MT6375_REG_VCONCTRL2, MT6375_VCON_PROTEN);
++}
++
++/* VBUS as source comes from the charger's OTG boost, a regulator */
++static int mt6375_tcpc_set_vbus(struct tcpci *tcpci, struct tcpci_data *data,
++				bool source, bool sink)
++{
++	struct mt6375_tcpc *priv = container_of(data, struct mt6375_tcpc, tcpci_data);
++	int ret;
++
++	ret = regulator_is_enabled(priv->vbus);
++	if (ret < 0)
++		return ret;
++	if (ret && !source)
++		return regulator_disable(priv->vbus);
++	if (!ret && source)
++		return regulator_enable(priv->vbus);
++	return 0;
++}
++
++static irqreturn_t mt6375_tcpc_irq(int irq, void *dev_id)
++{
++	struct mt6375_tcpc *priv = dev_id;
++
++	return tcpci_irq(priv->tcpci);
++}
++
++static int mt6375_tcpc_check_ids(struct mt6375_tcpc *priv)
++{
++	struct regmap *regmap = priv->tcpci_data.regmap;
++	u16 vid, pid, did;
++	int ret;
++
++	ret = regmap_raw_read(regmap, TCPC_VENDOR_ID, &vid, sizeof(vid));
++	if (!ret)
++		ret = regmap_raw_read(regmap, TCPC_PRODUCT_ID, &pid, sizeof(pid));
++	if (!ret)
++		ret = regmap_raw_read(regmap, TCPC_BCD_DEV, &did, sizeof(did));
++	if (ret)
++		return dev_err_probe(priv->dev, ret, "cannot read the TCPC ids\n");
++	vid = le16_to_cpu((__force __le16)vid);
++	pid = le16_to_cpu((__force __le16)pid);
++	did = le16_to_cpu((__force __le16)did);
++	if (vid != MT6375_VENDOR_ID || pid != MT6375_PRODUCT_ID)
++		return dev_err_probe(priv->dev, -ENODEV, "not an MT6375 TCPC (%04x:%04x)\n",
++				     vid, pid);
++	dev_info(priv->dev, "MT6375 TCPC, device id 0x%04x\n", did);
++	return 0;
++}
++
++static void mt6375_tcpc_unregister(void *tcpci)
++{
++	tcpci_unregister_port(tcpci);
++}
++
++static int mt6375_tcpc_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct mt6375_tcpc *priv;
++	int irq, ret;
++
++	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
++	priv->dev = dev;
++
++	priv->tcpci_data.regmap = dev_get_regmap(dev->parent, NULL);
++	if (!priv->tcpci_data.regmap)
++		return dev_err_probe(dev, -ENODEV, "no regmap from the MT6375 core\n");
++
++	ret = mt6375_tcpc_check_ids(priv);
++	if (ret)
++		return ret;
++
++	irq = platform_get_irq_byname_optional(pdev, "pd_evt");
++	if (irq < 0)
++		irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	priv->tcpci_data.auto_discharge_disconnect = 1;
++	priv->tcpci_data.init = mt6375_tcpc_init;
++	priv->tcpci_data.set_vconn = mt6375_tcpc_set_vconn;
++
++	priv->vbus = devm_regulator_get_optional(dev, "vbus");
++	if (IS_ERR(priv->vbus)) {
++		if (PTR_ERR(priv->vbus) == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++	} else {
++		priv->tcpci_data.set_vbus = mt6375_tcpc_set_vbus;
++	}
++
++	priv->tcpci = tcpci_register_port(dev, &priv->tcpci_data);
++	if (IS_ERR(priv->tcpci))
++		return dev_err_probe(dev, PTR_ERR(priv->tcpci), "cannot register the TCPCI port\n");
++
++	ret = devm_add_action_or_reset(dev, mt6375_tcpc_unregister, priv->tcpci);
++	if (ret)
++		return ret;
++
++	ret = devm_request_threaded_irq(dev, irq, NULL, mt6375_tcpc_irq, IRQF_ONESHOT,
++					dev_name(dev), priv);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot request the interrupt\n");
++
++	device_init_wakeup(dev, true);
++	dev_pm_set_wake_irq(dev, irq);
++	return 0;
++}
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
++static void mt6375_tcpc_remove(struct platform_device *pdev)
++#else
++static int mt6375_tcpc_remove(struct platform_device *pdev)
++#endif
++{
++	dev_pm_clear_wake_irq(&pdev->dev);
++	device_init_wakeup(&pdev->dev, false);
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
++	return 0;
++#endif
++}
++
++static const struct of_device_id mt6375_tcpc_of_match[] = {
++	{ .compatible = "mediatek,mt6375-tcpc" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6375_tcpc_of_match);
++
++static struct platform_driver mt6375_tcpc_driver = {
++	.driver = {
++		.name = "mt6375-tcpc",
++		.of_match_table = mt6375_tcpc_of_match,
++	},
++	.probe = mt6375_tcpc_probe,
++	.remove = mt6375_tcpc_remove,
++};
++module_platform_driver(mt6375_tcpc_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6375 USB Type-C port controller (CMF Phone 1)");
++MODULE_LICENSE("GPL");

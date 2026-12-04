@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
+ *
+ * What mainline 7.3 can drive on this phone with our ports: pins, the I2C buses, and on
+ * them the MT6375 SubPMIC (core, Type-C, charger, ADC, gauge), the touch controller, the
+ * haptic driver, the flash LED, the USB-C audio switch and the speaker amplifier.
+ * Not described yet: display, GPU, UFS storage (needs its clocks and PHY), USB, PMIC
+ * regulators (MT6363/MT6369), modem, Wi-Fi/BT, audio. The bootloader passes the memory
+ * size and the reserved memory; the console is the framebuffer the bootloader leaves on
+ * (no UART on the phone's connectors).
+ */
+/dts-v1/;
+
+#include "mt6878.dtsi"
+#include "tetris-mt6375.dtsi"
+#include "tetris-hl5280-audioswitch.dtsi"
+#include "tetris-aw88261-speaker.dtsi"
+#include "tetris-rt6010-haptic.dtsi"
+#include "tetris-lm3644-flash.dtsi"
+#include "tetris-ft3519-touch.dtsi"
+
+/ {
+	model = "Nothing CMF Phone 1";
+	compatible = "nothing,tetris", "mediatek,mt6878";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:921600n8";
+	};
+
+	/* the bootloader overwrites the size (8 GiB on this phone) */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0 0x40000000>;
+	};
+};
+
+&uart0 {
+	status = "okay";
+};
+
+/* haptic driver */
+&i2c0 {
+	status = "okay";
+	clock-frequency = <400000>;
+};
+
+/* HL5280 USB-C audio switch */
+&i2c3 {
+	status = "okay";
+	clock-frequency = <400000>;
+};
+
+/* MT6375 SubPMIC */
+&i2c5 {
+	status = "okay";
+	clock-frequency = <1000000>;
+};
+
+/* AW88261 speaker amplifier, LM3644 flash LED */
+&i2c6 {
+	status = "okay";
+	clock-frequency = <400000>;
+};

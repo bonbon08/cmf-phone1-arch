@@ -25,11 +25,33 @@ hooks) to mainline Linux, so that the phone can run a current mainline kernel (7
 | `drivers/power/supply/mt6375-gauge.c` | MT6375 fuel gauge: battery power supply, our own coulomb counting with OCV, rest and end-of-charge anchors |
 | `Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml` | binding for core, TCPC, charger, ADC and gauge |
 | `dts/tetris-mt6375.dtsi` | MT6375 node: charger with battery data and OTG regulator, USB-C connector (linked to the HL5280) |
-| `apply-to-tree.sh` | adds the driver to a kernel tree (sources, binding, Kconfig, Makefile) |
+| `dts/tetris-ft3519-touch.dtsi` | the touch controller on I2C2 |
+| `dts/mt6878.dtsi` | MT6878 SoC: CPUs, PSCI, GIC, timer, pin controller, UARTs, the 13 I2C buses (fixed clocks: no MT6878 clock driver upstream) |
+| `dts/mt6878-nothing-tetris.dts` | the phone: SoC dtsi plus all `tetris-*.dtsi` snippets |
+| `configs/tetris.config` | config fragment on top of arm64 `defconfig` |
+| `apply-to-tree.sh` | adds all ports to a kernel tree: drivers with Kconfig/Makefile, bindings, headers, device trees, config fragment |
+| `make-patches.sh` | regenerates `patches/mainline/` (bindings, drivers, device trees) from a clean tree |
 | `tests/check_haptic_config.py` | checks the firmware file `haptic_config.bin` against the driver's rules |
 
-The patch that is applied to a mainline tree is in `patches/mainline/`. It is generated with
-`apply-to-tree.sh`, so the two stay in sync.
+The patches for a mainline tree are in `patches/mainline/` (0001 bindings and headers, 0002
+drivers, 0003 device trees and config). `make-patches.sh` generates them with `apply-to-tree.sh`,
+so the two stay in sync.
+
+## Build a 7.3 kernel for the phone
+
+```sh
+git clone --depth 1 -b v7.3 https://github.com/torvalds/linux.git out/mainline-7.3-clean
+mainline/apply-to-tree.sh out/mainline-7.3-clean
+cd out/mainline-7.3-clean
+make ARCH=arm64 LLVM=1 O=../build-7.3-tetris defconfig tetris.config
+make ARCH=arm64 LLVM=1 O=../build-7.3-tetris -j"$(nproc)" Image modules dtbs
+# Image: arch/arm64/boot/Image, device tree: arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dtb
+```
+
+The kernel has not booted on the phone yet. What is missing for a useful boot: an MT6878 clock
+driver (the device tree uses fixed clocks and `clk_ignore_unused`), the PMIC regulators
+(MT6363/MT6369), UFS (storage) with its clocks and PHY, USB, and the display (simpledrm on the
+bootloader's framebuffer is the only console). The phone has no reachable UART.
 
 ## What the RT6010 driver does
 

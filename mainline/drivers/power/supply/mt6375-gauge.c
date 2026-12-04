@@ -40,6 +40,7 @@
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/version.h>
 #include <linux/workqueue.h>
 
 #define MT6375_REG_FGADC_CON2	0x26F
@@ -417,4 +418,7 @@ static struct platform_driver mt6375_gauge_driver = {
 module_platform_driver(mt6375_gauge_driver);
 
 MODULE_DESCRIPTION("MediaTek MT6375 fuel gauge");
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+MODULE_IMPORT_NS("IIO_CONSUMER");
+#endif
 MODULE_LICENSE("GPL");
