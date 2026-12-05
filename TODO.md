@@ -65,8 +65,8 @@ by `initramfs/init` right before the vendor module it replaces.
   `make Image modules dtbs`. **Boots on the phone into a test initramfs** (4 Dec):
   `mainline/test/build-boot73.sh`, then `mainline/test/boot73/run-test.sh <n>` (log in
   `out/boot73-log-<n>.txt` and `out/boot73-console-<n>.txt`; `boot73/lk-events.sh` shows how
-  LK/ATF saw the run). Since 5 Dec every run ends in a boot loop that needs Power + Volume
-  down (see below); the script waits and restores.
+  LK/ATF saw the run). A hang ends through softdog or the hardware watchdog in fastboot
+  with the RAM log kept; the script waits and restores.
   Found on the way, all fixed in the dts: pinctrl-mt6878 wants the vendor reg-names (its 7.3
   binding says otherwise), and i2c-mt65xx's optional "vbus" regulator lookup searches the
   bus's children and found the TCPC's vbus-supply (a deadlock; I2C5 now has `vio18`).
@@ -75,25 +75,40 @@ by `initramfs/init` right before the vendor module it replaces.
     board dts (the shim keeps it instead of LK's `mblock-15-framebuffer`); fbcon shows the
     console on the display (seen by the owner, run 27). The "no-map hangs" of 4 Dec were a
     shim bug (an unaligned 64-bit load with the MMU off; now `-mstrict-align`, `fdt64_ld`).
-  - **USB device**: mtu3 + XS-PHY probe (`mediatek,mt6878-mtu3`/`-xsphy`, dr_mode
-    peripheral, no power domain/clock driver), the init's NCM+ACM gadget binds and pulls
-    up D+, but the PC never sees it: the MT6375 TCPC keeps DRP toggling (TCPM log ends in
-    `TOGGLING` at 1.5 s, no attach is ever reported although CC2 shows Rp), so the PC port
-    sees Rp now and then and drops VBUS ("power ready off" every few seconds). Next: find
-    why the TCPC raises no alert after Look4Connection (compare the vendor
-    `tcpc_mt6375.c` toggling/low-power handling, rt1711h's `start_drp_toggling`); read TCPCI
-    registers 0x10-0x23 (e.g. a dev_info of `regmap_read`s in the driver). The charger now runs BC1.2 once per attach (it re-ran it ~900 times).
-    The XS-PHY node got a `ranges` window after the test (same addresses, not run again).
-  - **The test loop needs the owner's hands again**: LK takes every reset of the 7.3
-    kernel (reboot into fastboot, panic, watchdog) for an abnormal boot: `RAM_CONSOLE detect
-    abnormal boot wdt_status:0x8401C6`, no DDR reserve (the RAM log is lost), boot mode
-    dropped, normal boot of the test again, in a loop until Power + Volume down. Only runs
-    18 and 19 came back cleanly; unclear why. The shim now sets stage 3 in NONRST_REG2 as
-    the vendor's aee hangdet does (LK then says "rst from: kernel" instead of "?"), not
-    enough. Next: what the vendor kernel writes before a reboot (aee `ram_console` in SRAM
-    0x11D000, `wdt_status`/`exp_type`, mrdump control block) and do the same in the shim or
-    a tiny 7.x driver. The preloader's "FASTBOOT" handshake (it answers `READYTOO`) did not
-    change the boot.
+  - **USB device** (runs 35-41): mtu3 + XS-PHY probe, the init's NCM+ACM gadget binds; the
+    PC does not enumerate it yet. Found and fixed so far:
+    - Type-C: the MT6375 TCPC now reports the attach (sink, `SNK_READY`, usb-role device).
+      Cause: our driver never wrote TCPC_ALERT_MASK (the TCPCI core only computes it; its
+      own I2C driver writes it), and the software reset in `init` re-set the "all registers
+      reset" fault after the core had cleared it: the unhandled fault alert kept the alert
+      line up and pd_evt (an edge-latched event bit of the core) never came again. Now: reset
+      in probe before the port registers, mask 0 until the interrupt is requested, then the
+      alerts tcpci handles; the handler loops until no unmasked alert is left; the ROLE_CTRL
+      to Look4Connection delay of the vendor (`start_drp_toggling`). Debug: module parameter
+      `tcpci_mt6375.poll=1` (on the kernel command line; the init passes it to modprobe).
+      "power ready off" still comes now and then (every 10-20 s), each time BC1.2 runs again.
+    - USB2 PHY: the bootloader leaves it parked: U2PHYDTM0 0x02be00d4 (all force bits:
+      D+/D- pulldowns, suspend, transceiver), DTM1 0x24. The vendor PHY driver clears that
+      at power on and forces ID to device in device mode; with the vendor system running,
+      DTM0 0x02000000, DTM1 0x00000226, ACR6 0x40100492 (ours 0x00100442), ACR1 0x00847700.
+      The test init sets DTM0/DTM1 like the vendor through `mmio` (iomem=relaxed): still no
+      bus reset from the PC. To try next: the remaining PHY differences (ACR6 REV6/REV1,
+      calibration, `u2_phy_lpm_pll_set`), the 3.3 V PHY supply (MT6369 VUSB, no driver,
+      dummy regulator), the HL5280 switch state, the mtu3 IPPC registers against the vendor
+      (`mainline/test/boot73/regdump` on the vendor kernel). Then put the PHY clean-up into
+      phy-mtk-xsphy (like phy-mtk-tphy does) and wire mtu3 to the Type-C connector as a role
+      switch (dr_mode otg, xhci child) instead of the forced peripheral mode.
+    The Arch Linux ARM busybox has no `devmem`: the test initramfs has `mmio` instead
+    (`initramfs/tools/mmio.c`); the old `wdt` lines with devmem were empty.
+  - **Test loop**: LK takes a reset of the 7.3 kernel for an abnormal boot when the
+    preloader finds ram_console `wdt_status 0x8401C6` instead of `0x2` (boot mode and RAM
+    dropped, the test boots again in a loop until Power + Volume down; LK never falls back to
+    fastboot by itself). The shim clears the dual mode LK leaves in the watchdog (MODE 0x7d)
+    and sets the kernel stage in NONRST_REG2; runs 34-40 then came back on their own. Run
+    41 looped again: ATF printed "[RGU] wait for system reset" dozens of times, i.e. its
+    reset did not happen until another reset source came. New in 41: an active USB device
+    session (PHY ID forced). Next run (42, built, not run): the init unbinds the gadget and
+    mtu3 before rebooting. Ask the owner before each run until this is solid.
   - Debug aids: the shim writes progress marks to NONRST_REG (0x1c00a020; ATF prints it on a
     watchdog reset, `boot73/lk-events.sh`); the kernel console goes to ramoops in debug_met
     (`out/boot73-console-<n>.txt`, also after a hang if the RAM survives); softdog panics on

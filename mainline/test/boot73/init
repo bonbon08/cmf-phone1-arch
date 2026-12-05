@@ -14,8 +14,7 @@ mkdir -p /sys/kernel/debug && mount -t debugfs none /sys/kernel/debug 2>/dev/nul
 
 log() { echo "tetris73: $*" > /dev/kmsg; }
 # both watchdogs are ours (watchdog.handle_boot_enabled=0; the software one runs from boot
-# with a panic, for a hang before this point), so a hang ends in a reset. Note: LK still
-# takes every reset of this kernel for an abnormal boot and boots it again (TODO.md).
+# with a panic, for a hang before this point), so a hang ends in a reset into fastboot
 for w in /sys/class/watchdog/watchdog*; do
     watchdog -t 5 /dev/${w##*/}
 done
@@ -41,7 +40,7 @@ dump() { # dump <label> <command...>: each output line into the kernel log, then
 
 log "alive: $(uname -r), $(cut -d' ' -f1 /proc/uptime) s"
 wdt() { # the top reset generator: mode, length, restart counter (vendor WDT_COUNTER 0x514)
-    log "wdt at $(cut -d' ' -f1 /proc/uptime) s: mode $(devmem 0x1c00a000 32) length $(devmem 0x1c00a004 32) counter $(devmem 0x1c00a514 32) $(cat /sys/class/watchdog/watchdog0/state 2>/dev/null) timeleft $(cat /sys/class/watchdog/watchdog0/timeleft 2>/dev/null)"
+    log "wdt at $(cut -d' ' -f1 /proc/uptime) s: mode $(mmio 0x1c00a000) length $(mmio 0x1c00a004) counter $(mmio 0x1c00a514) $(cat /sys/class/watchdog/watchdog0/state 2>/dev/null) timeleft $(cat /sys/class/watchdog/watchdog0/timeleft 2>/dev/null)"
 }
 wdt
 dump cmdline cat /proc/cmdline
@@ -75,12 +74,29 @@ usb_gadget() {
     log "usb: gadget on $udc, state $(cat /sys/class/udc/$udc/state)"
 }
 usb_gadget && USB=1
+# USB2 PHY: what the bootloader left (UART mode, forced suspend/transceiver, GPIO mode?),
+# then clear what the vendor PHY driver clears at power on, and look at the UDC
+phy_regs() { for o in 0x300 0x318 0x320 0x324 0x368 0x36c; do printf '%s=%s ' $o $(mmio $(printf 0x%x $((0x11f40000 + o)))); done; }
+log "usb phy before: $(phy_regs)"
+v=$(mmio 0x11f40368); mmio 0x11f40368 $(printf 0x%x $(( v & ~0x04BE3CFC )))
+v=$(mmio 0x11f4036c); mmio 0x11f4036c $(printf 0x%x $(( (v & ~0x10000) | 0x202 )))    # ID: device
+v=$(mmio 0x11f40320); mmio 0x11f40320 $(printf 0x%x $(( v & ~0x300 )))
+log "usb phy after: $(phy_regs)"
+if [ -n "$USB" ]; then      # connect again, now that the PHY is out of its parked state
+    g=/sys/kernel/config/usb_gadget/g1
+    echo "" > $g/UDC; sleep 1; ls /sys/class/udc > $g/UDC
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        sleep 1; log "usb: udc $(cat /sys/class/udc/*/state), phy $(mmio 0x11f40368) $(mmio 0x11f4036c)"
+    done
+fi
 save_log
 
 # our ports (the MT6375 core is built in)
 for m in mt6375-adc mt6375-charger mt6375-gauge tcpci_mt6375 focaltech-ft3519 rt6010-haptic \
          leds-lm3644 fsa4480 snd-soc-aw88261; do
-    dump "modprobe $m" modprobe "$m"
+    # module.param=value from the command line (busybox modprobe does not read it)
+    opts=$(tr ' ' '\n' < /proc/cmdline | sed -n "s/^$(echo $m | tr - _)\.//p")
+    dump "modprobe $m $opts" modprobe "$m" $opts
 done
 sleep 5
 dump i2c ls /sys/bus/i2c/devices
@@ -129,6 +145,11 @@ else
     sleep 20
 fi
 log "reboot to fastboot"
+# USB down first: with a USB session up, ATF's reset waited ("wait for system reset") until
+# a watchdog-type reset came, an abnormal boot for LK (run 41)
+echo "" > /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null
+echo 11201000.usb > /sys/bus/platform/drivers/mtu3/unbind 2>/dev/null
+sync
 reboot-mode bootloader
 sleep 10
 reboot -f
