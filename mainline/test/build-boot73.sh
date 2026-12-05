@@ -50,6 +50,8 @@ install -Dm644 "$OUT/vendor-extract/vendor/firmware/aw882xx_acf.bin" "$I/lib/fir
     -fuse-ld=lld -o "$I/bin/reboot-mode" "$R/initramfs/tools/reboot-mode.c"
 "$CLANG" --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector \
     -fuse-ld=lld -o "$I/bin/memwrite" "$R/initramfs/tools/memwrite.c"
+"$CLANG" --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector \
+    -fuse-ld=lld -o "$I/bin/mmio" "$R/initramfs/tools/mmio.c"
 for m in mt6375-adc mt6375-charger mt6375-gauge tcpci_mt6375 focaltech-ft3519 rt6010-haptic \
          leds-lm3644 fsa4480 snd-soc-aw88261; do
     modprobe -d "$S" -S "$KVER" --show-depends "$m" | awk '$1 == "insmod" { print $2 }'

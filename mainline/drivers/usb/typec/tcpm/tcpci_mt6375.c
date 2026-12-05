@@ -10,8 +10,10 @@
  * are left out; TCPM does the protocol.
  */
 
+#include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/mod_devicetable.h>
@@ -23,6 +25,7 @@
 #include <linux/usb/tcpci.h>
 #include <linux/usb/tcpm.h>
 #include <linux/version.h>
+#include <linux/workqueue.h>
 
 #define MT6375_REG_PHYCTRL1	0x80
 #define MT6375_REG_PHYCTRL2	0x81
@@ -32,6 +35,7 @@
 #define MT6375_REG_VCONCTRL3	0x8C
 #define MT6375_REG_SYSCTRL1	0x8F
 #define MT6375_REG_MTMASK1	0x91	/* vendor interrupt masks 1..7 */
+#define MT6375_REG_MTINT1	0x98	/* vendor interrupt flags 1..7 */
 #define MT6375_REG_PHYCTRL9	0xAC
 #define MT6375_REG_SYSCTRL3	0xB0
 #define MT6375_REG_TCPCCTRL1	0xB1
@@ -51,12 +55,22 @@
 #define MT6375_VBUSDISCHG_OPT	BIT(6)
 #define MT6375_OPEN40MS_EN	BIT(4)
 #define MT6375_RP_DUTY_30	308	/* DRP duty (dcSRC + 1) / 1024 */
+/* TCPCI ROLE_CTRL fields (the 6.1 header has them only as shifts) */
+#define MT6375_ROLE_RP_VAL	GENMASK(5, 4)
+#define MT6375_ROLE_CC2		GENMASK(3, 2)
+#define MT6375_ROLE_CC1		GENMASK(1, 0)
 
 #define MT6375_VENDOR_ID	0x29CF
 #define MT6375_PRODUCT_ID	0x6375
 
+static bool poll;
+module_param(poll, bool, 0444);
+MODULE_PARM_DESC(poll, "log the Type-C status registers every 2 s for a minute (debugging)");
+
 struct mt6375_tcpc {
 	struct device *dev;
+	struct delayed_work poll_work;
+	int poll_count;
 	struct regulator *vbus;
 	struct tcpci *tcpci;
 	struct tcpci_data tcpci_data;
@@ -85,11 +99,6 @@ static int mt6375_tcpc_init(struct tcpci *tcpci, struct tcpci_data *data)
 	u8 mask[7] = { };
 	int ret;
 
-	ret = regmap_write(regmap, MT6375_REG_SYSCTRL3, MT6375_SW_RESET);
-	if (ret)
-		return ret;
-	usleep_range(1000, 2000);
-
 	ret = regmap_multi_reg_write(regmap, mt6375_reg_init, ARRAY_SIZE(mt6375_reg_init));
 	if (ret)
 		return ret;
@@ -112,6 +121,38 @@ static int mt6375_tcpc_init(struct tcpci *tcpci, struct tcpci_data *data)
 	if (ret)
 		return ret;
 	return regmap_clear_bits(regmap, TCPC_POWER_CTRL, TCPC_POWER_CTRL_BLEED_DISCHARGE);
+}
+
+/*
+ * The chip needs at least 30 us between ROLE_CTRL and the Look4Connection command (vendor
+ * driver); the TCPCI core writes both back to back. Write the same ROLE_CTRL here first and
+ * wait, as tcpci_rt1711h does; the core's second write does not change it.
+ */
+static int mt6375_tcpc_start_drp_toggling(struct tcpci *tcpci, struct tcpci_data *data,
+					  enum typec_cc_status cc)
+{
+	unsigned int reg = TCPC_ROLE_CTRL_DRP, rp, pull;
+	int ret;
+
+	switch (cc) {
+	case TYPEC_CC_RP_1_5:
+		rp = TCPC_ROLE_CTRL_RP_VAL_1_5;
+		break;
+	case TYPEC_CC_RP_3_0:
+		rp = TCPC_ROLE_CTRL_RP_VAL_3_0;
+		break;
+	default:
+		rp = TCPC_ROLE_CTRL_RP_VAL_DEF;
+		break;
+	}
+	pull = cc == TYPEC_CC_RD ? TCPC_ROLE_CTRL_CC_RD : TCPC_ROLE_CTRL_CC_RP;
+	reg |= FIELD_PREP(MT6375_ROLE_RP_VAL, rp) | FIELD_PREP(MT6375_ROLE_CC2, pull) |
+	       FIELD_PREP(MT6375_ROLE_CC1, pull);
+	ret = regmap_write(data->regmap, TCPC_ROLE_CTRL, reg);
+	if (ret)
+		return ret;
+	usleep_range(500, 1000);
+	return 0;
 }
 
 /* Vconn protection on before the TCPCI core switches Vconn on, off after */
@@ -146,11 +187,66 @@ static int mt6375_tcpc_set_vbus(struct tcpci *tcpci, struct tcpci_data *data,
 	return 0;
 }
 
+/*
+ * The port's alert reaches us as the core's pd_evt, an event bit the core latches when
+ * the TCPC raises its alert line; the line itself is a level. An alert that comes in while
+ * tcpci_irq() works, or before the interrupt was requested, keeps the line up without a
+ * new pd_evt, and the port would never interrupt again: handle until no unmasked alert is
+ * left.
+ */
+/*
+ * The alerts tcpci_irq() handles. The TCPCI core computes them in tcpci_init() but only
+ * its own I2C driver writes the register; with the chip's default mask the fault alert
+ * stayed set (unhandled) and kept the alert line up, so pd_evt never came again.
+ */
+#define MT6375_ALERT_MASK	(TCPC_ALERT_TX_SUCCESS | TCPC_ALERT_TX_DISCARDED | \
+				 TCPC_ALERT_TX_FAILED | TCPC_ALERT_RX_HARD_RST | \
+				 TCPC_ALERT_RX_STATUS | TCPC_ALERT_POWER_STATUS | \
+				 TCPC_ALERT_CC_STATUS | TCPC_ALERT_RX_BUF_OVF)
+
+static int mt6375_tcpc_write_alert_mask(struct mt6375_tcpc *priv, u16 mask)
+{
+	__le16 val = cpu_to_le16(mask);
+
+	return regmap_raw_write(priv->tcpci_data.regmap, TCPC_ALERT_MASK, &val, sizeof(val));
+}
+
 static irqreturn_t mt6375_tcpc_irq(int irq, void *dev_id)
 {
 	struct mt6375_tcpc *priv = dev_id;
+	struct regmap *regmap = priv->tcpci_data.regmap;
+	u16 alert, mask;
+	int i;
 
-	return tcpci_irq(priv->tcpci);
+	for (i = 0; i < 10; i++) {
+		tcpci_irq(priv->tcpci);
+		if (regmap_raw_read(regmap, TCPC_ALERT, &alert, sizeof(alert)) ||
+		    regmap_raw_read(regmap, TCPC_ALERT_MASK, &mask, sizeof(mask)))
+			break;
+		if (!(le16_to_cpu((__force __le16)alert) & le16_to_cpu((__force __le16)mask)))
+			break;
+	}
+	return IRQ_HANDLED;
+}
+
+static void mt6375_tcpc_poll(struct work_struct *work)
+{
+	struct mt6375_tcpc *priv = container_of(work, struct mt6375_tcpc, poll_work.work);
+	struct regmap *regmap = priv->tcpci_data.regmap;
+	unsigned int alert_l = 0, alert_h = 0, role = 0, cc = 0, pwr = 0, cmd = 0;
+	u8 vint[7] = { };
+
+	regmap_read(regmap, TCPC_ALERT, &alert_l);
+	regmap_read(regmap, TCPC_ALERT + 1, &alert_h);
+	regmap_read(regmap, TCPC_ROLE_CTRL, &role);
+	regmap_read(regmap, TCPC_CC_STATUS, &cc);
+	regmap_read(regmap, TCPC_POWER_STATUS, &pwr);
+	regmap_read(regmap, TCPC_TCPC_CTRL, &cmd);
+	regmap_bulk_read(regmap, MT6375_REG_MTINT1, vint, sizeof(vint));
+	dev_info(priv->dev, "alert %02x%02x role %02x cc %02x power %02x tcpc_ctrl %02x vendor %*ph\n",
+		 alert_h, alert_l, role, cc, pwr, cmd, (int)sizeof(vint), vint);
+	if (++priv->poll_count < 30)
+		schedule_delayed_work(&priv->poll_work, 2 * HZ);
 }
 
 static int mt6375_tcpc_check_ids(struct mt6375_tcpc *priv)
@@ -209,6 +305,7 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 	priv->tcpci_data.auto_discharge_disconnect = 1;
 	priv->tcpci_data.init = mt6375_tcpc_init;
 	priv->tcpci_data.set_vconn = mt6375_tcpc_set_vconn;
+	priv->tcpci_data.start_drp_toggling = mt6375_tcpc_start_drp_toggling;
 
 	priv->vbus = devm_regulator_get_optional(dev, "vbus");
 	if (IS_ERR(priv->vbus)) {
@@ -217,6 +314,18 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 	} else {
 		priv->tcpci_data.set_vbus = mt6375_tcpc_set_vbus;
 	}
+
+	/*
+	 * Reset before the port registers: the TCPCI core's init then clears the reset's
+	 * "all registers reset to default" fault. No alerts until the interrupt is ours.
+	 */
+	ret = regmap_write(priv->tcpci_data.regmap, MT6375_REG_SYSCTRL3, MT6375_SW_RESET);
+	if (ret)
+		return ret;
+	usleep_range(1000, 2000);
+	ret = mt6375_tcpc_write_alert_mask(priv, 0);
+	if (ret)
+		return ret;
 
 	priv->tcpci = tcpci_register_port(dev, &priv->tcpci_data);
 	if (IS_ERR(priv->tcpci))
@@ -230,6 +339,18 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 					dev_name(dev), priv);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot request the interrupt\n");
+	ret = mt6375_tcpc_write_alert_mask(priv, MT6375_ALERT_MASK);
+	if (ret)
+		return ret;
+	/* an alert raised since the port was registered has no pd_evt of its own */
+	mt6375_tcpc_irq(irq, priv);
+
+	if (poll) {
+		ret = devm_delayed_work_autocancel(dev, &priv->poll_work, mt6375_tcpc_poll);
+		if (ret)
+			return ret;
+		schedule_delayed_work(&priv->poll_work, HZ);
+	}
 
 	device_init_wakeup(dev, true);
 	dev_pm_set_wake_irq(dev, irq);

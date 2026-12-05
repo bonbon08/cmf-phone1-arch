@@ -267,5 +267,5 @@ memory size and the reserved memory. Build steps: [mainline/README.md](../mainli
 The kernel boots on the phone into a test initramfs (through a boot shim, see mainline/README.md);
 the MT6375 drivers, haptics and the flash LED run on it, simpledrm shows the console on the
 bootloader's framebuffer (a no-map reserved-memory node), and the USB device controller
-(mtu3 with the XS-PHY) probes; the PC does not enumerate it yet because the MT6375 Type-C
-port keeps toggling. UFS, PMIC regulators, clocks and the display path are still missing.
+(mtu3 with the XS-PHY) probes and the MT6375 Type-C port attaches; the PC does not enumerate
+the phone yet (the bootloader leaves the USB2 PHY parked). UFS, PMIC regulators, clocks and the display path are still missing.

@@ -62,10 +62,10 @@ it into reserved RAM after every step; then it reboots into fastboot. The shim a
 kernel's ramoops console into reserved RAM (`out/boot73-console-<n>.txt`) and writes progress
 marks into the reset generator, which ATF prints after a watchdog reset (`lk-events.sh`). On
 4 Dec the MT6375 parts, haptics, flash, FSA4480 and AW88261 bound on 7.3; on 5 Dec simpledrm
-showed the console on the display, and the USB device controller probed (the PC does not
-enumerate it yet: the Type-C port keeps toggling). The shim also clears the watchdog's dual mode
-that LK leaves on; with it, LK took every reset of the 7.3 kernel for an abnormal boot and
-booted it again. What is missing for a useful boot: an MT6878 clock driver (the device tree uses
+showed the console on the display, the Type-C port attached, and the USB device controller
+probed (the PC does not enumerate it yet: the USB2 PHY, TODO.md). The shim also clears the watchdog's dual mode
+that LK leaves on; without it, LK took every reset of the 7.3 kernel for an abnormal boot and
+booted it again. Some resets still end that way (TODO.md). What is missing for a useful boot: an MT6878 clock driver (the device tree uses
 fixed clocks and `clk_ignore_unused`), the PMIC regulators (MT6363/MT6369), UFS (storage) with
 its clocks and PHY, and the display path. The phone has no reachable UART.
 
