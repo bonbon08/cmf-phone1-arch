@@ -7,6 +7,10 @@
 # built into out/build-7.3-tetris). The repo's ports, dts and config fragment are copied in
 # first, so the tree follows mainline/.
 #   mainline/test/build-boot73.sh [tree]
+# Environment: SHIM_BOOTARGS (plus SHIM_BOOTARGS_EXTRA) is appended to LK's command line
+# (default below: the console into ramoops in debug_met; both watchdogs fed by the init, the
+# software one running from boot with a panic for a hang before the init; /dev/mem open for
+# the reset generator's registers); EXTRA_CMDLINE goes into vendor_boot's command line.
 set -euo pipefail
 R=$(realpath "$(dirname "$0")/../..")
 T=$(realpath "${1:-$R/out/mainline-7.3-tetris}")
@@ -64,10 +68,14 @@ echo "initramfs modules: $(find "$I/lib/modules" -name '*.ko' | wc -l)"
 DTB=$B/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dtb
 SH=$R/mainline/test/boot73/shim
 SB=$OUT/boot73-shim
+SHIM_BOOTARGS="${SHIM_BOOTARGS-ramoops.mem_address=0x9f6ff000 ramoops.mem_size=0x100000 ramoops.console_size=0x100000 ramoops.record_size=0 ramoops.pmsg_size=0 ramoops.ftrace_size=0 watchdog.handle_boot_enabled=0 iomem=relaxed softdog.soft_active_on_boot=1 softdog.soft_margin=90 softdog.soft_panic=1 ignore_loglevel}${SHIM_BOOTARGS_EXTRA:+ $SHIM_BOOTARGS_EXTRA}"
 LLVM=$R/toolchain/clang-r487747c/bin
 rm -rf "$SB"; mkdir -p "$SB"
+# -mstrict-align: the shim runs with the MMU off, where every access is to device memory and
+# an unaligned one faults (device tree properties are only 4-byte aligned)
 CF=(--target=aarch64-none-elf -O2 -ffreestanding -fno-builtin -nostdlib -mgeneral-regs-only
-    -fno-stack-protector -fno-pic -mcmodel=small -Wall -I"$SH/include" -I"$T/scripts/dtc/libfdt")
+    -fno-stack-protector -fno-pic -mcmodel=small -mstrict-align -Wall -I"$SH/include" -I"$T/scripts/dtc/libfdt"
+    -DSHIM_BOOTARGS="\"$SHIM_BOOTARGS\"")
 for c in "$SH"/shim.c "$SH"/libc.c "$T"/scripts/dtc/libfdt/{fdt,fdt_ro,fdt_rw,fdt_wip}.c; do
     "$LLVM/clang" "${CF[@]}" -c "$c" -o "$SB/$(basename "$c" .c).o"
 done

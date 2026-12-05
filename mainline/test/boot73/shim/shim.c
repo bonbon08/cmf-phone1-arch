@@ -17,6 +17,40 @@
 #define SZ_2M		0x200000UL
 #define DTB_SPACE	0x100000
 
+/*
+ * The top reset generator's non-reset register 2, which tells LK how the last boot ended:
+ *   bits 0-3: the boot mode (3 = fastboot, as the reboot-mode node in mt6878.dtsi)
+ *   bits 29-31: the stage that ran (3 = kernel), bit 11: the kernel is up
+ * The vendor kernel (aee hangdet) sets stage 3 and bit 11 at boot and clears bit 11 on a
+ * clean reboot. Without stage 3 LK reports "rst from: ?" and takes the reset for a hang in
+ * the bootloader. With it (set here, bit 11 clear) LK reports "rst from: kernel", but the
+ * preloader still detects an abnormal boot (ram_console wdt_status 0x8401c6 in SRAM): LK
+ * then drops the boot mode and the RAM and boots normally, i.e. the test again (runs
+ * 30-33, see TODO.md).
+ */
+#define RGU_NONRST_REG2		((volatile uint32_t *)0x1c00a024UL)
+#define BOOT_FASTBOOT		3
+#define NONRST2_KERNEL_UP	(1U << 11)
+#define NONRST2_STAGE		(7U << 29)
+#define NONRST2_STAGE_KERNEL	(3U << 29)
+
+/*
+ * Progress marks in the other non-reset register (unused by the vendor; ATF prints it after
+ * a watchdog reset, see boot73/lk-events.sh): 0x7e700000 + step.
+ */
+#define RGU_NONRST_REG	((volatile uint32_t *)0x1c00a020UL)
+#ifndef SHIM_HOST_TEST
+#define MARK(step)	(*RGU_NONRST_REG = 0x7e700000U | (step))
+#else
+#define MARK(step)	do { } while (0)
+#endif
+
+
+/* appended to LK's command line, set by the build (later parameters win) */
+#ifndef SHIM_BOOTARGS
+#define SHIM_BOOTARGS	""
+#endif
+
 extern char payload_image[], payload_image_end[], payload_dtb[];
 void jump_to_kernel(void *entry, void *dtb) __attribute__((noreturn));
 
@@ -27,6 +61,7 @@ static uintptr_t align_up(uintptr_t v, uintptr_t a)
 
 static void halt(void)
 {
+	MARK(0xbad);
 	for (;;) {
 #ifndef SHIM_HOST_TEST	/* built on the PC to test merge() */
 		__asm__ volatile("wfi");
@@ -51,6 +86,23 @@ static int find_memory(const void *fdt)
 	if (node >= 0)
 		return node;
 	return fdt_node_offset_by_prop_value(fdt, -1, "device_type", "memory", sizeof("memory"));
+}
+
+/* does our /reserved-memory already have a region starting at base? */
+static int have_region(const void *fdt, int parent, uint64_t base)
+{
+	int child, len;
+
+	fdt_for_each_subnode(child, fdt, parent) {
+		const fdt64_t *reg = fdt_getprop(fdt, child, "reg", &len);
+		const char *status = fdt_getprop(fdt, child, "status", NULL);
+
+		if (status && strcmp(status, "okay") && strcmp(status, "ok"))
+			continue;
+		if (reg && len >= 16 && fdt64_ld(reg) == base)
+			return 1;
+	}
+	return 0;
 }
 
 static void merge(const void *lk, void *fdt)
@@ -81,14 +133,13 @@ static void merge(const void *lk, void *fdt)
 			/* only fixed regions: dynamic ones are allocated by vendor drivers */
 			if (!reg || len < 16)
 				continue;
+			/* our tree describes this one itself (the framebuffer, no-map) */
+			if (have_region(fdt, node, fdt64_ld(reg)))
+				continue;
 			n = fdt_add_subnode(fdt, node, name);
 			if (n < 0)
 				continue;
 			copy_prop(lk, child, fdt, n, "reg");
-			/*
-			 * Taken as they are. Making the splash framebuffer (mblock-15) no-map, so
-			 * simpledrm could ioremap() it, hangs the kernel within its first 0.1 s.
-			 */
 			copy_prop(lk, child, fdt, n, "no-map");
 			copy_prop(lk, child, fdt, n, "reusable");
 		}
@@ -101,6 +152,15 @@ static void merge(const void *lk, void *fdt)
 		node = fdt_add_subnode(fdt, 0, "chosen");
 	if (lk_node >= 0 && node >= 0) {
 		copy_prop(lk, lk_node, fdt, node, "bootargs");
+		if (SHIM_BOOTARGS[0] && fdt_getprop(fdt, node, "bootargs", NULL)) {
+			/* the property ends in a NUL: overwrite it with a space, then append */
+			int len;
+			char *v = fdt_getprop_w(fdt, node, "bootargs", &len);
+
+			if (len > 0)
+				v[len - 1] = ' ';
+			fdt_appendprop_string(fdt, node, "bootargs", SHIM_BOOTARGS);
+		}
 		copy_prop(lk, lk_node, fdt, node, "linux,initrd-start");
 		copy_prop(lk, lk_node, fdt, node, "linux,initrd-end");
 		copy_prop(lk, lk_node, fdt, node, "kaslr-seed");
@@ -115,20 +175,34 @@ void shim_main(void *lk_fdt)
 	uint64_t image_size = *(uint64_t *)(payload_image + 16);	/* arm64 Image header */
 	uintptr_t kernel, dtb;
 
-	if (fdt_check_header(lk_fdt) || fdt_check_header(payload_dtb))
+	MARK(1);
+	if (fdt_check_header(lk_fdt)) {
+		MARK(0xe1);
 		halt();
+	}
+	if (fdt_check_header(payload_dtb)) {
+		MARK(0xe2);
+		halt();
+	}
 
 	/* the kernel wants a 2 MiB aligned base; move it up if LK loaded us elsewhere */
 	kernel = align_up(image, SZ_2M);
 	dtb = align_up(kernel + image_size + SZ_2M, SZ_2M);
 
 	/* the dtb first: the kernel's .bss later covers where payload_dtb is now */
-	if (fdt_open_into(payload_dtb, (void *)dtb, DTB_SPACE))
+	MARK(2);
+	if (fdt_open_into(payload_dtb, (void *)dtb, DTB_SPACE)) {
+		MARK(0xe3);
 		halt();
+	}
 	if (kernel != image)
 		memmove((void *)kernel, (void *)image, size);
+	MARK(3);
 	merge(lk_fdt, (void *)dtb);
 	fdt_pack((void *)dtb);
+	MARK(4);
+	*RGU_NONRST_REG2 = (*RGU_NONRST_REG2 & ~(NONRST2_STAGE | NONRST2_KERNEL_UP | 0xfU)) |
+			   NONRST2_STAGE_KERNEL | BOOT_FASTBOOT;
 
 	jump_to_kernel((void *)kernel, (void *)dtb);
 }

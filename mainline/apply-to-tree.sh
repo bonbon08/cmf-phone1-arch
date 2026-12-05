@@ -165,6 +165,12 @@ insert("arch/arm64/boot/dts/mediatek/Makefile",
        "dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb\n",
        "dtb-$(CONFIG_ARCH_MEDIATEK) += mt6878-nothing-tetris.dtb\n", after=True)
 
+# MT6878 compatibles in bindings that already cover the IP block
+insert("Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml",
+       "          - mediatek,mt8173-mtu3\n", "          - mediatek,mt6878-mtu3\n")
+insert("Documentation/devicetree/bindings/phy/mediatek,xsphy.yaml",
+       "          - mediatek,mt7988-xsphy\n", "          - mediatek,mt6878-xsphy\n")
+
 insert("MAINTAINERS", "RICOH R5C592 MEMORYSTICK DRIVER\n",
        "RICHTEK RT6010 HAPTIC DRIVER\n"
        "S:\tMaintained\n"

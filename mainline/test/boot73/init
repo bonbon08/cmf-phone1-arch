@@ -13,6 +13,12 @@ mount -t devtmpfs dev /dev 2>/dev/null
 mkdir -p /sys/kernel/debug && mount -t debugfs none /sys/kernel/debug 2>/dev/null
 
 log() { echo "tetris73: $*" > /dev/kmsg; }
+# both watchdogs are ours (watchdog.handle_boot_enabled=0; the software one runs from boot
+# with a panic, for a hang before this point), so a hang ends in a reset. Note: LK still
+# takes every reset of this kernel for an abnormal boot and boots it again (TODO.md).
+for w in /sys/class/watchdog/watchdog*; do
+    watchdog -t 5 /dev/${w##*/}
+done
 LOG=0x9f3ff000
 COPY=0x100000
 save_log() { # the kernel log, three times into reserved RAM (see the header)
@@ -42,6 +48,35 @@ dump cmdline cat /proc/cmdline
 dump cpus grep -c processor /proc/cpuinfo
 dump mem head -3 /proc/meminfo
 
+# USB: an NCM network gadget with telnetd at 172.16.42.1 (as the vendor system), so the
+# phone can be used from the PC while it runs this kernel; the host gets 172.16.42.2 by DHCP
+usb_gadget() {
+    udc=$(ls /sys/class/udc 2>/dev/null | head -1)
+    [ -n "$udc" ] || { log "usb: no UDC"; return 1; }
+    mount -t configfs none /sys/kernel/config 2>/dev/null
+    g=/sys/kernel/config/usb_gadget/g1
+    mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 $g/functions/ncm.usb0 $g/functions/acm.gs0
+    echo 0x1d6b > $g/idVendor           # Linux Foundation
+    echo 0x0104 > $g/idProduct          # multifunction composite gadget
+    echo "Nothing" > $g/strings/0x409/manufacturer
+    echo "CMF Phone 1 (Linux $(uname -r))" > $g/strings/0x409/product
+    echo "tetris73" > $g/strings/0x409/serialnumber
+    echo "NCM + ACM" > $g/configs/c.1/strings/0x409/configuration
+    ln -s $g/functions/ncm.usb0 $g/configs/c.1/
+    ln -s $g/functions/acm.gs0 $g/configs/c.1/
+    echo "$udc" > $g/UDC || { log "usb: binding $udc failed"; return 1; }
+    ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up
+    printf 'start 172.16.42.2\nend 172.16.42.2\ninterface usb0\noption subnet 255.255.255.0\nlease_file /tmp/udhcpd.leases\n' > /tmp/udhcpd.conf
+    touch /tmp/udhcpd.leases
+    udhcpd /tmp/udhcpd.conf
+    telnetd -l /bin/sh
+    # a shell on the ACM serial port too
+    (while :; do setsid sh -c 'exec sh </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 1; done) &
+    log "usb: gadget on $udc, state $(cat /sys/class/udc/$udc/state)"
+}
+usb_gadget && USB=1
+save_log
+
 # our ports (the MT6375 core is built in)
 for m in mt6375-adc mt6375-charger mt6375-gauge tcpci_mt6375 focaltech-ft3519 rt6010-haptic \
          leds-lm3644 fsa4480 snd-soc-aw88261; do
@@ -69,6 +104,10 @@ fi
 log "waiting for the deferred probe timeout (10 s)"
 save_log
 while [ "$(cut -d. -f1 /proc/uptime)" -lt 16 ]; do sleep 1; done
+# Type-C: the MT6375 interrupts. (Switching the port to sink only through sysfs made LK
+# treat the following reboot as abnormal and boot normally: run 30.)
+dump mt6375-irqs sh -c 'grep -i -E "mt6375|pd_evt|pwr_rdy|bc12" /proc/interrupts | head -30'
+dump typec-port sh -c 'cd /sys/class/typec/port0 && for f in port_type power_role data_role; do echo "$f: $(cat $f)"; done'
 dump "late deferred" cat /sys/kernel/debug/devices_deferred
 dump "late psy" sh -c 'for p in /sys/class/power_supply/*; do echo "$(basename $p): $(cat $p/uevent 2>/dev/null | tr "\n" " ")"; done'
 dump "late iio" sh -c 'for d in /sys/bus/iio/devices/iio:device*; do echo "$(cat $d/name): $(for f in $d/in_*_raw; do printf "%s=%s " $(basename $f) $(cat $f 2>/dev/null); done)"; done'
@@ -77,8 +116,19 @@ dump "late mt6375" sh -c 'dmesg | grep -i -E "mt6375|tcpc|11280000" | tail -30'
 log "tests done"
 save_log
 sync
-log "log saved ($n bytes), fastboot in 20 s"
-sleep 20
+dump tcpm sh -c 'cat /sys/kernel/debug/usb/tcpm-*/log 2>&1 | tail -80'
+dump usb sh -c 'for u in /sys/class/udc/*; do echo "$(basename $u): $(cat $u/state) speed $(cat $u/current_speed)"; done; dmesg | grep -i -E "mtu3|xsphy|ssusb|udc|gadget" | tail -20'
+if [ -n "$USB" ] && grep -q configured /sys/class/udc/*/state; then
+    # stay for the PC (telnet 172.16.42.1): until /tmp/done exists, at most 30 min
+    log "usb: $(cat /sys/class/udc/*/state), waiting for /tmp/done"
+    save_log
+    i=0
+    while [ ! -e /tmp/done ] && [ $i -lt 1800 ]; do sleep 1; i=$((i + 1)); done
+    save_log
+else
+    log "log saved ($n bytes), fastboot in 20 s"
+    sleep 20
+fi
 log "reboot to fastboot"
 reboot-mode bootloader
 sleep 10
