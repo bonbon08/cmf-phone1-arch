@@ -37,8 +37,8 @@
 		/*
 		 * The bootloader's splash framebuffer (atag,videolfb: 0xfe0d0000, 31 MiB): three
 		 * 1080x2400 buffers with lines padded to 1088 pixels. Its display path stays on as
-		 * long as nothing touches the clocks (clk_ignore_unused). The bootloader reserves
-		 * the memory (mblock-15-framebuffer).
+		 * long as nothing touches the clocks (clk_ignore_unused). The memory is
+		 * splash_mem below.
 		 */
 		framebuffer0: framebuffer@fe0d0000 {
 			compatible = "simple-framebuffer";
@@ -47,12 +47,22 @@
 			height = <2400>;
 			stride = <(1088 * 4)>;
 			format = "a8r8g8b8";
-			/*
-			 * Off for now: simpledrm needs the memory no-map (it refuses to ioremap
-			 * RAM), and with this region no-map the kernel hangs within its first
-			 * 0.1 s (before init, the watchdog still fed). See TODO.md.
-			 */
-			status = "disabled";
+		};
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/*
+		 * The splash framebuffer as the bootloader reserves it (mblock-15-framebuffer),
+		 * but no-map: simpledrm maps it write-combined, which arm64 refuses for memory
+		 * in the linear map. The boot shim keeps this node instead of the bootloader's.
+		 */
+		splash_mem: framebuffer@fe0d0000 {
+			reg = <0 0xfe0d0000 0 0x1f2f000>;
+			no-map;
 		};
 	};
 
@@ -79,6 +89,16 @@
 };
 
 &uart0 {
+	status = "okay";
+};
+
+/* USB device only for now: the Type-C role switch comes with the MT6375 TCPC */
+&ssusb {
+	dr_mode = "peripheral";
+	status = "okay";
+};
+
+&xsphy {
 	status = "okay";
 };
 

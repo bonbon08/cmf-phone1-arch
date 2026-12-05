@@ -17,6 +17,7 @@
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/phy/phy.h>
 
 / {
 	compatible = "mediatek,mt6878";
@@ -246,6 +247,41 @@
 			clocks = <&clk26m>, <&clk26m>;
 			clock-names = "baud", "bus";
 			status = "disabled";
+		};
+
+		/*
+		 * USB 2.0 dual-role controller and its PHY. No power domain and clock driver
+		 * yet: they run as the bootloader left them (it uses USB for fastboot).
+		 */
+		ssusb: usb@11201000 {
+			compatible = "mediatek,mt6878-mtu3", "mediatek,mtu3";
+			reg = <0 0x11201000 0 0x2e00>, <0 0x11203e00 0 0x100>;
+			reg-names = "mac", "ippc";
+			interrupts = <GIC_SPI 384 IRQ_TYPE_LEVEL_HIGH 0>;
+			phys = <&u2port0 PHY_TYPE_USB2>;
+			clocks = <&clk26m>;
+			clock-names = "sys_ck";
+			maximum-speed = "high-speed";
+			status = "disabled";
+		};
+
+		xsphy: xs-phy@11f40000 {
+			compatible = "mediatek,mt6878-xsphy", "mediatek,xsphy";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0 0 0x11f40000 0x1000>;
+			status = "disabled";
+
+			u2port0: usb-phy@0 {
+				reg = <0 0x400>;
+				clocks = <&clk26m>;
+				clock-names = "ref";
+				#phy-cells = <1>;
+				/* the vendor's defaults, without its efuse calibration */
+				mediatek,efuse-intr = <0x23>;
+				mediatek,eye-vrt = <7>;
+				mediatek,eye-term = <7>;
+			};
 		};
 
 		i2c0: i2c@11c20000 {

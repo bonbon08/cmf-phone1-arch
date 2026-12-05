@@ -1,6 +1,6 @@
 # Open work
 
-Handoff list for the next session (state of 2026-12-04). The README's roadmap tables say *what*
+Handoff list for the next session (state of 2026-12-05). The README's roadmap tables say *what*
 works; this file says *what to do next* and where to start. Keep it current: strike what is done,
 add what you find.
 
@@ -64,22 +64,47 @@ by `initramfs/init` right before the vendor module it replaces.
   v7.3 (or `patches/mainline/0001-0003`), `make ARCH=arm64 LLVM=1 defconfig tetris.config`,
   `make Image modules dtbs`. **Boots on the phone into a test initramfs** (4 Dec):
   `mainline/test/build-boot73.sh`, then `mainline/test/boot73/run-test.sh <n>` (log in
-  `out/boot73-log-<n>.txt`; `boot73/lk-events.sh` shows how LK/ATF saw the run). A run that
-  hangs needs Power + Volume down (the watchdog stays fed); the script waits and restores.
+  `out/boot73-log-<n>.txt` and `out/boot73-console-<n>.txt`; `boot73/lk-events.sh` shows how
+  LK/ATF saw the run). Since 5 Dec every run ends in a boot loop that needs Power + Volume
+  down (see below); the script waits and restores.
   Found on the way, all fixed in the dts: pinctrl-mt6878 wants the vendor reg-names (its 7.3
   binding says otherwise), and i2c-mt65xx's optional "vbus" regulator lookup searches the
   bus's children and found the TCPC's vbus-supply (a deadlock; I2C5 now has `vio18`).
-  Open from the test boots:
-  1. simpledrm on the splash framebuffer: making `mblock-15-framebuffer` no-map (simpledrm
-     refuses to ioremap RAM) hangs the kernel before init. Try: a `memory-region` to a
-     reusable/mapped region and `memremap`, or the 3 buffers' exact size, or earlycon off
-  2. touch: no answer (its vdd is a PMIC LDO); needs the MT6363/MT6369 regulators (SPMI)
-  3. LK "rst from" lines and NONRST_REG2 tell a clean reboot (0x...2003, ATF "wait for system
-     reset") from a watchdog reset (STATUS 0xa0000000)
-  4. an MT6878 clock driver (vendor `clk-mt6878*.c` as the template, mainline's mt8188/mt8196
-     clock drivers as the model); then real clocks for I2C/UART instead of the fixed ones
+  Test boots on 5 Dec (runs 18-33, branch `mainline/fb73`):
+  - **simpledrm works**: the splash framebuffer is a no-map `reserved-memory` node in the
+    board dts (the shim keeps it instead of LK's `mblock-15-framebuffer`); fbcon shows the
+    console on the display (seen by the owner, run 27). The "no-map hangs" of 4 Dec were a
+    shim bug (an unaligned 64-bit load with the MMU off; now `-mstrict-align`, `fdt64_ld`).
+  - **USB device**: mtu3 + XS-PHY probe (`mediatek,mt6878-mtu3`/`-xsphy`, dr_mode
+    peripheral, no power domain/clock driver), the init's NCM+ACM gadget binds and pulls
+    up D+, but the PC never sees it: the MT6375 TCPC keeps DRP toggling (TCPM log ends in
+    `TOGGLING` at 1.5 s, no attach is ever reported although CC2 shows Rp), so the PC port
+    sees Rp now and then and drops VBUS ("power ready off" every few seconds). Next: find
+    why the TCPC raises no alert after Look4Connection (compare the vendor
+    `tcpc_mt6375.c` toggling/low-power handling, rt1711h's `start_drp_toggling`); read TCPCI
+    registers 0x10-0x23 with `regmap_read` from the driver (reading the whole regmap through
+    debugfs hangs). The charger now runs BC1.2 once per attach (it re-ran it ~900 times).
+    The XS-PHY node got a `ranges` window after the test (same addresses, not run again).
+  - **The test loop needs the owner's hands again**: LK takes every reset of the 7.3
+    kernel (reboot into fastboot, panic, watchdog) for an abnormal boot: `RAM_CONSOLE detect
+    abnormal boot wdt_status:0x8401C6`, no DDR reserve (the RAM log is lost), boot mode
+    dropped, normal boot of the test again, in a loop until Power + Volume down. Only runs
+    18 and 19 came back cleanly; unclear why. The shim now sets stage 3 in NONRST_REG2 as
+    the vendor's aee hangdet does (LK then says "rst from: kernel" instead of "?"), not
+    enough. Next: what the vendor kernel writes before a reboot (aee `ram_console` in SRAM
+    0x11D000, `wdt_status`/`exp_type`, mrdump control block) and do the same in the shim or
+    a tiny 7.x driver. The preloader's "FASTBOOT" handshake (it answers `READYTOO`) did not
+    change the boot.
+  - Debug aids: the shim writes progress marks to NONRST_REG (0x1c00a020; ATF prints it on a
+    watchdog reset, `boot73/lk-events.sh`); the kernel console goes to ramoops in debug_met
+    (`out/boot73-console-<n>.txt`, also after a hang if the RAM survives); softdog panics on
+    a hang before the init.
+  Still open from 4 Dec:
+  1. touch: no answer (its vdd is a PMIC LDO); needs the MT6363/MT6369 regulators (SPMI)
+  2. an MT6878 clock driver (vendor `clk-mt6878*.c` as the template, mainline's mt8188/mt8196
+     clock drivers as the model); then real clocks for I2C/UART/USB instead of the fixed ones
   3. PMIC regulators (MT6363/MT6369 on SPMI: mainline has mt6363 bits, check), UFS with its
-     PHY and clocks (storage for the rootfs), USB (mtu3/xhci + T-PHY)
+     PHY and clocks (storage for the rootfs)
 - **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`
   plus HBM patch 0003; a mainline DRM panel driver is a candidate once there is a display path.
 - Blocked (need blobs or a whole subsystem): GPU, display path, modem, Wi-Fi/BT, GNSS, camera,

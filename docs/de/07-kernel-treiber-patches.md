@@ -277,4 +277,7 @@ deshalb nutzt der Device-Tree feste Takte mit den Raten des Bootloaders, und die
 enthält `clk_ignore_unused`. Speichergröße und reservierte Bereiche trägt der Bootloader ein.
 Bauanleitung: [mainline/README.md](../../mainline/README.md). Der Kernel bootet auf dem Telefon bis in
 ein Test-Initramfs (über einen Boot-Shim, siehe mainline/README.md); die MT6375-Treiber, die
-Vibration und die Blitz-LED laufen darauf. Es fehlen noch UFS, PMIC-Regler, Takte und das Display.
+Vibration und die Blitz-LED laufen darauf, simpledrm zeigt die Konsole auf dem Framebuffer des
+Bootloaders (ein no-map-Knoten unter reserved-memory), und der USB-Device-Controller (mtu3 mit
+dem XS-PHY) bindet; der PC erkennt das Gerät noch nicht, weil der Type-C-Port des MT6375
+weiter togglet. Es fehlen noch UFS, PMIC-Regler, Takte und der Display-Pfad.

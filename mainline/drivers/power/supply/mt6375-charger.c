@@ -130,6 +130,7 @@ struct mt6375_chg {
 	struct mutex hm_lock;		/* hidden register access count */
 	int hm_count;
 	bool online;
+	bool bc12_done;			/* detected once for this attach */
 	enum power_supply_usb_type usb_type;
 	u32 ichg_max, cv_max;
 };
@@ -294,12 +295,22 @@ static void mt6375_bc12_work(struct work_struct *work)
 	mutex_lock(&chg->lock);
 	regmap_field_read(chg->fields[F_ST_PWR_RDY], &rdy);
 	if (!rdy) {
+		if (chg->online)
+			dev_info(chg->dev, "power ready off\n");
 		chg->online = false;
+		chg->bc12_done = false;
 		chg->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 		mt6375_bc12(chg, false);
 		goto out;
 	}
 	chg->online = true;
+	/*
+	 * Once per attach, as the vendor driver: turning detection off for a USB host clears
+	 * the port state and raises the interrupt again, and a new detection would take
+	 * D+/D- from the USB PHY every time (the host never enumerates the phone).
+	 */
+	if (chg->bc12_done)
+		goto out;
 	regmap_field_read(chg->fields[F_BC12_EN], &bc12_en);
 	regmap_field_read(chg->fields[F_PORT_STAT], &port);
 	if (port == PORT_STAT_NOINFO) {
@@ -308,6 +319,7 @@ static void mt6375_bc12_work(struct work_struct *work)
 		goto out;
 	}
 	mt6375_apply_port(chg, port);
+	chg->bc12_done = true;
 	/* a DCP keeps D+/D- shorted only while detection is on; a USB host needs the PHY */
 	if (port == PORT_STAT_SDP || port == PORT_STAT_CDP)
 		mt6375_bc12(chg, false);

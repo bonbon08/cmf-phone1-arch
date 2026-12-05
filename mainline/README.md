@@ -58,11 +58,16 @@ mainline/test/boot73/run-test.sh 1   # flash, boot, come back, read the log -> o
 The shim (`test/boot73/shim`) is needed because the stock bootloader only boots the vendor
 device tree; it starts the 7.3 kernel with ours. The test initramfs (`test/boot73/init`) loads
 our modules, dumps devices, power supplies, IIO and deferred probes into the kernel log and saves
-it into reserved RAM after every step; then it reboots into fastboot. On 4 Dec the MT6375 parts,
-haptics, flash, FSA4480 and AW88261 bound on 7.3; touch and simpledrm do not work yet (TODO.md). What is missing for a useful boot: an MT6878 clock
-driver (the device tree uses fixed clocks and `clk_ignore_unused`), the PMIC regulators
-(MT6363/MT6369), UFS (storage) with its clocks and PHY, USB, and the display (simpledrm on the
-bootloader's framebuffer is the only console). The phone has no reachable UART.
+it into reserved RAM after every step; then it reboots into fastboot. The shim also points the
+kernel's ramoops console into reserved RAM (`out/boot73-console-<n>.txt`) and writes progress
+marks into the reset generator, which ATF prints after a watchdog reset (`lk-events.sh`). On
+4 Dec the MT6375 parts, haptics, flash, FSA4480 and AW88261 bound on 7.3; on 5 Dec simpledrm
+showed the console on the display, and the USB device controller probed (the PC does not
+enumerate it yet: the Type-C port keeps toggling). LK takes every reset of the 7.3 kernel for
+an abnormal boot and boots it again, so a run currently ends with Power + Volume down
+(TODO.md). What is missing for a useful boot: an MT6878 clock driver (the device tree uses
+fixed clocks and `clk_ignore_unused`), the PMIC regulators (MT6363/MT6369), UFS (storage) with
+its clocks and PHY, and the display path. The phone has no reachable UART.
 
 ## What the RT6010 driver does
 
