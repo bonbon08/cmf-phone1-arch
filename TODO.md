@@ -82,8 +82,7 @@ by `initramfs/init` right before the vendor module it replaces.
     sees Rp now and then and drops VBUS ("power ready off" every few seconds). Next: find
     why the TCPC raises no alert after Look4Connection (compare the vendor
     `tcpc_mt6375.c` toggling/low-power handling, rt1711h's `start_drp_toggling`); read TCPCI
-    registers 0x10-0x23 with `regmap_read` from the driver (reading the whole regmap through
-    debugfs hangs). The charger now runs BC1.2 once per attach (it re-ran it ~900 times).
+    registers 0x10-0x23 (e.g. a dev_info of `regmap_read`s in the driver). The charger now runs BC1.2 once per attach (it re-ran it ~900 times).
     The XS-PHY node got a `ranges` window after the test (same addresses, not run again).
   - **The test loop needs the owner's hands again**: LK takes every reset of the 7.3
     kernel (reboot into fastboot, panic, watchdog) for an abnormal boot: `RAM_CONSOLE detect

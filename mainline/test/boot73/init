@@ -104,8 +104,7 @@ fi
 log "waiting for the deferred probe timeout (10 s)"
 save_log
 while [ "$(cut -d. -f1 /proc/uptime)" -lt 16 ]; do sleep 1; done
-# Type-C: the MT6375 interrupts. (Switching the port to sink only through sysfs made LK
-# treat the following reboot as abnormal and boot normally: run 30.)
+# Type-C: the MT6375 interrupts
 dump mt6375-irqs sh -c 'grep -i -E "mt6375|pd_evt|pwr_rdy|bc12" /proc/interrupts | head -30'
 dump typec-port sh -c 'cd /sys/class/typec/port0 && for f in port_type power_role data_role; do echo "$f: $(cat $f)"; done'
 dump "late deferred" cat /sys/kernel/debug/devices_deferred
