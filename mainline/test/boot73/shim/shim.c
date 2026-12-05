@@ -22,17 +22,26 @@
  *   bits 0-3: the boot mode (3 = fastboot, as the reboot-mode node in mt6878.dtsi)
  *   bits 29-31: the stage that ran (3 = kernel), bit 11: the kernel is up
  * The vendor kernel (aee hangdet) sets stage 3 and bit 11 at boot and clears bit 11 on a
- * clean reboot. Without stage 3 LK reports "rst from: ?" and takes the reset for a hang in
- * the bootloader. With it (set here, bit 11 clear) LK reports "rst from: kernel", but the
- * preloader still detects an abnormal boot (ram_console wdt_status 0x8401c6 in SRAM): LK
- * then drops the boot mode and the RAM and boots normally, i.e. the test again (runs
- * 30-33, see TODO.md).
+ * clean reboot; with stage 3 (set here, bit 11 clear) LK reports "rst from: kernel".
  */
 #define RGU_NONRST_REG2		((volatile uint32_t *)0x1c00a024UL)
 #define BOOT_FASTBOOT		3
 #define NONRST2_KERNEL_UP	(1U << 11)
 #define NONRST2_STAGE		(7U << 29)
 #define NONRST2_STAGE_KERNEL	(3U << 29)
+
+/*
+ * The watchdog's mode register. LK leaves it in dual mode (0x7d: IRQ_EN, DUAL_EN), which
+ * mtk_wdt keeps for a running watchdog (it only pings it, start() is never called). Every
+ * reset, even PSCI's on a clean reboot, then comes as an interrupt first (ATF dumps the RGU
+ * registers) and the preloader reports an abnormal boot (ram_console wdt_status 0x8401c6
+ * instead of 0x2): LK drops the boot mode and the RAM and boots the test again, in a loop
+ * (runs 30-33). Without the two bits the reboot into fastboot works (run 34).
+ */
+#define RGU_WDT_MODE		((volatile uint32_t *)0x1c00a000UL)
+#define WDT_MODE_KEY		0x22000000U
+#define WDT_MODE_IRQ_EN		(1U << 3)
+#define WDT_MODE_DUAL_EN	(1U << 6)
 
 /*
  * Progress marks in the other non-reset register (unused by the vendor; ATF prints it after
@@ -201,6 +210,8 @@ void shim_main(void *lk_fdt)
 	merge(lk_fdt, (void *)dtb);
 	fdt_pack((void *)dtb);
 	MARK(4);
+	*RGU_WDT_MODE = (*RGU_WDT_MODE & ~(WDT_MODE_IRQ_EN | WDT_MODE_DUAL_EN | 0xff000000U)) |
+			WDT_MODE_KEY;
 	*RGU_NONRST_REG2 = (*RGU_NONRST_REG2 & ~(NONRST2_STAGE | NONRST2_KERNEL_UP | 0xfU)) |
 			   NONRST2_STAGE_KERNEL | BOOT_FASTBOOT;
 

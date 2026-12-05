@@ -14,8 +14,7 @@ mkdir -p /sys/kernel/debug && mount -t debugfs none /sys/kernel/debug 2>/dev/nul
 
 log() { echo "tetris73: $*" > /dev/kmsg; }
 # both watchdogs are ours (watchdog.handle_boot_enabled=0; the software one runs from boot
-# with a panic, for a hang before this point), so a hang ends in a reset. Note: LK still
-# takes every reset of this kernel for an abnormal boot and boots it again (TODO.md).
+# with a panic, for a hang before this point), so a hang ends in a reset into fastboot
 for w in /sys/class/watchdog/watchdog*; do
     watchdog -t 5 /dev/${w##*/}
 done

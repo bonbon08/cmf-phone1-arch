@@ -65,8 +65,8 @@ by `initramfs/init` right before the vendor module it replaces.
   `make Image modules dtbs`. **Boots on the phone into a test initramfs** (4 Dec):
   `mainline/test/build-boot73.sh`, then `mainline/test/boot73/run-test.sh <n>` (log in
   `out/boot73-log-<n>.txt` and `out/boot73-console-<n>.txt`; `boot73/lk-events.sh` shows how
-  LK/ATF saw the run). Since 5 Dec every run ends in a boot loop that needs Power + Volume
-  down (see below); the script waits and restores.
+  LK/ATF saw the run). A hang ends through softdog or the hardware watchdog in fastboot
+  with the RAM log kept; the script waits and restores.
   Found on the way, all fixed in the dts: pinctrl-mt6878 wants the vendor reg-names (its 7.3
   binding says otherwise), and i2c-mt65xx's optional "vbus" regulator lookup searches the
   bus's children and found the TCPC's vbus-supply (a deadlock; I2C5 now has `vio18`).
@@ -84,16 +84,14 @@ by `initramfs/init` right before the vendor module it replaces.
     `tcpc_mt6375.c` toggling/low-power handling, rt1711h's `start_drp_toggling`); read TCPCI
     registers 0x10-0x23 (e.g. a dev_info of `regmap_read`s in the driver). The charger now runs BC1.2 once per attach (it re-ran it ~900 times).
     The XS-PHY node got a `ranges` window after the test (same addresses, not run again).
-  - **The test loop needs the owner's hands again**: LK takes every reset of the 7.3
-    kernel (reboot into fastboot, panic, watchdog) for an abnormal boot: `RAM_CONSOLE detect
-    abnormal boot wdt_status:0x8401C6`, no DDR reserve (the RAM log is lost), boot mode
-    dropped, normal boot of the test again, in a loop until Power + Volume down. Only runs
-    18 and 19 came back cleanly; unclear why. The shim now sets stage 3 in NONRST_REG2 as
-    the vendor's aee hangdet does (LK then says "rst from: kernel" instead of "?"), not
-    enough. Next: what the vendor kernel writes before a reboot (aee `ram_console` in SRAM
-    0x11D000, `wdt_status`/`exp_type`, mrdump control block) and do the same in the shim or
-    a tiny 7.x driver. The preloader's "FASTBOOT" handshake (it answers `READYTOO`) did not
-    change the boot.
+  - **Test loop works on its own again** (run 34): LK had taken every reset of the 7.3
+    kernel for an abnormal boot (ram_console `wdt_status 0x8401C6` instead of `0x2`: boot
+    mode and RAM dropped, the test booted again in a loop that needed Power + Volume down).
+    Cause: LK leaves the watchdog in dual mode (MODE 0x7d, IRQ_EN|DUAL_EN), mtk_wdt keeps
+    that for a running watchdog, so every reset came as an interrupt first. The shim clears
+    the two bits (and sets the kernel stage in NONRST_REG2 as the vendor's aee hangdet
+    does). A proper kernel-side fix would be mtk_wdt dropping the bootloader's dual mode
+    when it has no pretimeout interrupt (upstream candidate).
   - Debug aids: the shim writes progress marks to NONRST_REG (0x1c00a020; ATF prints it on a
     watchdog reset, `boot73/lk-events.sh`); the kernel console goes to ramoops in debug_met
     (`out/boot73-console-<n>.txt`, also after a hang if the RAM survives); softdog panics on
