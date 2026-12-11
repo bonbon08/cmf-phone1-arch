@@ -171,6 +171,71 @@ insert("Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml",
 insert("Documentation/devicetree/bindings/phy/mediatek,xsphy.yaml",
        "          - mediatek,mt7988-xsphy\n", "          - mediatek,mt6878-xsphy\n")
 
+# mtu3: "mediatek,force-vbus" for SoCs whose controller sees no VBUS (on the phone it only
+# goes to the MT6375 charger); without it the device never connects (no session valid)
+insert("drivers/usb/mtu3/mtu3.h",
+       " * @dbgfs_root: only used when supports manual dual-role switch via debugfs\n",
+       " * @force_vbus: no VBUS input, the device controller gets a forced valid VBUS\n")
+insert("drivers/usb/mtu3/mtu3.h", "\tint u3p_dis_msk;\n", "\tbool force_vbus;\n", after=True)
+insert("drivers/usb/mtu3/mtu3_plat.c",
+       "\tof_property_read_u32(node, \"mediatek,u3p-dis-msk\", &ssusb->u3p_dis_msk);\n",
+       "\tssusb->force_vbus = of_property_read_bool(node, \"mediatek,force-vbus\");\n",
+       after=True)
+p = T / "drivers/usb/mtu3/mtu3_core.c"
+s = p.read_text()
+old = "\t/* vbus detected by HW */\n\tmtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);\n"
+assert s.count(old) == 1
+p.write_text(s.replace(old,
+    "\tif (mtu->ssusb->force_vbus)\n"
+    "\t\tmtu3_setbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);\n"
+    "\telse\t/* vbus detected by HW */\n"
+    "\t\tmtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);\n"))
+insert("Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml", "  mediatek,u3p-dis-msk:\n",
+       "  mediatek,force-vbus:\n"
+       "    $ref: /schemas/types.yaml#/definitions/flag\n"
+       "    description:\n"
+       "      The controller has no VBUS input (VBUS goes only to a charger), so the\n"
+       "      device controller is given a valid VBUS by force.\n\n")
+
+# phy-mtk-xsphy: take the USB2 port out of the state a bootloader may leave it in (UART or
+# GPIO mode, forced suspend, pulldowns and transceiver), as phy-mtk-tphy does; on the phone
+# LK parks it so (U2PHYDTM0 0x02be00d4) and the host never sees the device's D+ pullup
+insert("drivers/phy/mediatek/phy-mtk-xsphy.c",
+       "#define XSP_U2PHYDTM1\t\t((SSUSB_SIFSLV_U2PHY_COM) + 0x06C)\n",
+       "#define XSP_USBPHYACR4\t\t((SSUSB_SIFSLV_U2PHY_COM) + 0x020)\n"
+       "#define P2A4_RG_USB20_GPIO_CTL\tBIT(9)\n"
+       "#define P2A4_USB20_GPIO_MODE\tBIT(8)\n\n"
+       "#define XSP_U2PHYDTM0\t\t((SSUSB_SIFSLV_U2PHY_COM) + 0x068)\n"
+       "#define P2D_FORCE_UART_EN\tBIT(26)\n"
+       "#define P2D_FORCE_DATAIN\tBIT(23)\n"
+       "#define P2D_FORCE_DM_PULLDOWN\tBIT(21)\n"
+       "#define P2D_FORCE_DP_PULLDOWN\tBIT(20)\n"
+       "#define P2D_FORCE_XCVRSEL\tBIT(19)\n"
+       "#define P2D_FORCE_SUSPENDM\tBIT(18)\n"
+       "#define P2D_FORCE_TERMSEL\tBIT(17)\n"
+       "#define P2D_RG_DATAIN\t\tGENMASK(13, 10)\n"
+       "#define P2D_RG_DMPULLDOWN\tBIT(7)\n"
+       "#define P2D_RG_DPPULLDOWN\tBIT(6)\n"
+       "#define P2D_RG_XCVRSEL\t\tGENMASK(5, 4)\n"
+       "#define P2D_RG_TERMSEL\t\tBIT(2)\n\n")
+insert("drivers/phy/mediatek/phy-mtk-xsphy.c",
+       "#define P2D_FORCE_IDDIG\t\tBIT(9)\n",
+       "#define P2D_RG_UART_EN\t\tBIT(16)\n")
+insert("drivers/phy/mediatek/phy-mtk-xsphy.c",
+       "\t/* DP/DM BC1.1 path Disable */\n"
+       "\tmtk_phy_clear_bits(pbase + XSP_USBPHYACR6, P2A6_RG_BC11_SW_EN);\n",
+       "\n\t/* undo UART/GPIO mode and the forced line states a bootloader may leave */\n"
+       "\tmtk_phy_clear_bits(pbase + XSP_U2PHYDTM0, P2D_FORCE_UART_EN);\n"
+       "\tmtk_phy_clear_bits(pbase + XSP_U2PHYDTM1, P2D_RG_UART_EN);\n"
+       "\tmtk_phy_clear_bits(pbase + XSP_USBPHYACR4,\n"
+       "\t\t\t   P2A4_RG_USB20_GPIO_CTL | P2A4_USB20_GPIO_MODE);\n"
+       "\tmtk_phy_clear_bits(pbase + XSP_U2PHYDTM0,\n"
+       "\t\t\t   P2D_FORCE_DATAIN | P2D_FORCE_DM_PULLDOWN | P2D_FORCE_DP_PULLDOWN |\n"
+       "\t\t\t   P2D_FORCE_XCVRSEL | P2D_FORCE_SUSPENDM | P2D_FORCE_TERMSEL |\n"
+       "\t\t\t   P2D_RG_DATAIN | P2D_RG_DMPULLDOWN | P2D_RG_DPPULLDOWN |\n"
+       "\t\t\t   P2D_RG_XCVRSEL | P2D_RG_TERMSEL);\n",
+       after=True)
+
 insert("MAINTAINERS", "RICOH R5C592 MEMORYSTICK DRIVER\n",
        "RICHTEK RT6010 HAPTIC DRIVER\n"
        "S:\tMaintained\n"

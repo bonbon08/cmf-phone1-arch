@@ -63,7 +63,9 @@ kernel's ramoops console into reserved RAM (`out/boot73-console-<n>.txt`) and wr
 marks into the reset generator, which ATF prints after a watchdog reset (`lk-events.sh`). On
 4 Dec the MT6375 parts, haptics, flash, FSA4480 and AW88261 bound on 7.3; on 5 Dec simpledrm
 showed the console on the display, the Type-C port attached, and the USB device controller
-probed (the PC does not enumerate it yet: the USB2 PHY, TODO.md). The preloader reads a non-zero
+probed; on 11 Dec the PC enumerated the phone (NCM with telnet at 172.16.42.1, ACM shell)
+after two changes to mainline drivers that `apply-to-tree.sh` makes: phy-mtk-xsphy undoes the
+bootloader's parked USB2 port, mtu3 supports `mediatek,force-vbus`. The preloader reads a non-zero
 NONRST_REG as the saved reset status, so the shim's mark made every reset of the 7.3 kernel an
 abnormal boot and LK booted it again; the init clears the mark, and since 11 Dec a test boot
 returns to fastboot by itself (a hang before the init still loops, TODO.md). What is missing for a useful boot: an MT6878 clock driver (the device tree uses

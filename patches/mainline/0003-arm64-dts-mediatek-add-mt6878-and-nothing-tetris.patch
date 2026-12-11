@@ -146,10 +146,10 @@ index 000000000..cfde91081
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..44f7db9f2
+index 000000000..026b0d13f
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,443 @@
+@@ -0,0 +1,445 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -414,6 +414,8 @@ index 000000000..44f7db9f2
 +			clocks = <&clk26m>;
 +			clock-names = "sys_ck";
 +			maximum-speed = "high-speed";
++			/* VBUS only reaches the charger (MT6375), not the controller */
++			mediatek,force-vbus;
 +			status = "disabled";
 +		};
 +

@@ -2423,6 +2423,55 @@ index 000000000..96851f3d0
 +
 +MODULE_DESCRIPTION("MediaTek MT6375 SubPMIC core (CMF Phone 1)");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/phy/mediatek/phy-mtk-xsphy.c b/drivers/phy/mediatek/phy-mtk-xsphy.c
+index cc1d66954..e1e75771d 100644
+--- a/drivers/phy/mediatek/phy-mtk-xsphy.c
++++ b/drivers/phy/mediatek/phy-mtk-xsphy.c
+@@ -62,7 +62,26 @@
+ #define P2A6_RG_BC11_SW_EN	BIT(23)
+ #define P2A6_RG_OTG_VBUSCMP_EN	BIT(20)
+ 
++#define XSP_USBPHYACR4		((SSUSB_SIFSLV_U2PHY_COM) + 0x020)
++#define P2A4_RG_USB20_GPIO_CTL	BIT(9)
++#define P2A4_USB20_GPIO_MODE	BIT(8)
++
++#define XSP_U2PHYDTM0		((SSUSB_SIFSLV_U2PHY_COM) + 0x068)
++#define P2D_FORCE_UART_EN	BIT(26)
++#define P2D_FORCE_DATAIN	BIT(23)
++#define P2D_FORCE_DM_PULLDOWN	BIT(21)
++#define P2D_FORCE_DP_PULLDOWN	BIT(20)
++#define P2D_FORCE_XCVRSEL	BIT(19)
++#define P2D_FORCE_SUSPENDM	BIT(18)
++#define P2D_FORCE_TERMSEL	BIT(17)
++#define P2D_RG_DATAIN		GENMASK(13, 10)
++#define P2D_RG_DMPULLDOWN	BIT(7)
++#define P2D_RG_DPPULLDOWN	BIT(6)
++#define P2D_RG_XCVRSEL		GENMASK(5, 4)
++#define P2D_RG_TERMSEL		BIT(2)
++
+ #define XSP_U2PHYDTM1		((SSUSB_SIFSLV_U2PHY_COM) + 0x06C)
++#define P2D_RG_UART_EN		BIT(16)
+ #define P2D_FORCE_IDDIG		BIT(9)
+ #define P2D_RG_VBUSVALID	BIT(5)
+ #define P2D_RG_SESSEND		BIT(4)
+@@ -184,6 +203,17 @@ static void u2_phy_instance_init(struct mtk_xsphy *xsphy,
+ 	/* DP/DM BC1.1 path Disable */
+ 	mtk_phy_clear_bits(pbase + XSP_USBPHYACR6, P2A6_RG_BC11_SW_EN);
+ 
++	/* undo UART/GPIO mode and the forced line states a bootloader may leave */
++	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM0, P2D_FORCE_UART_EN);
++	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM1, P2D_RG_UART_EN);
++	mtk_phy_clear_bits(pbase + XSP_USBPHYACR4,
++			   P2A4_RG_USB20_GPIO_CTL | P2A4_USB20_GPIO_MODE);
++	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM0,
++			   P2D_FORCE_DATAIN | P2D_FORCE_DM_PULLDOWN | P2D_FORCE_DP_PULLDOWN |
++			   P2D_FORCE_XCVRSEL | P2D_FORCE_SUSPENDM | P2D_FORCE_TERMSEL |
++			   P2D_RG_DATAIN | P2D_RG_DMPULLDOWN | P2D_RG_DPPULLDOWN |
++			   P2D_RG_XCVRSEL | P2D_RG_TERMSEL);
++
+ 	mtk_phy_set_bits(pbase + XSP_USBPHYACR0, P2A0_RG_INTR_EN);
+ }
+ 
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
 index b89ef40df..e3acad838 100644
 --- a/drivers/power/supply/Kconfig
@@ -3596,6 +3645,55 @@ index 000000000..a0e7a71e5
 +MODULE_IMPORT_NS("IIO_CONSUMER");
 +#endif
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/usb/mtu3/mtu3.h b/drivers/usb/mtu3/mtu3.h
+index ba5a63669..1fd866ae6 100644
+--- a/drivers/usb/mtu3/mtu3.h
++++ b/drivers/usb/mtu3/mtu3.h
+@@ -241,6 +241,7 @@ struct otg_switch_mtk {
+  *		but when use dual-role mode, can't disable u2port0
+  * @u3p_dis_msk: mask of disabling usb3 ports, for example, bit0==1 to
+  *		disable u3port0, bit1==1 to disable u3port1,... etc
++ * @force_vbus: no VBUS input, the device controller gets a forced valid VBUS
+  * @dbgfs_root: only used when supports manual dual-role switch via debugfs
+  * @uwk_en: it's true when supports remote wakeup in host mode
+  * @uwk: syscon including usb wakeup glue layer between SSUSB IP and SPM
+@@ -266,6 +267,7 @@ struct ssusb_mtk {
+ 	int u3_ports;
+ 	int u2p_dis_msk;
+ 	int u3p_dis_msk;
++	bool force_vbus;
+ 	struct dentry *dbgfs_root;
+ 	/* usb wakeup for host mode */
+ 	bool uwk_en;
+diff --git a/drivers/usb/mtu3/mtu3_core.c b/drivers/usb/mtu3/mtu3_core.c
+index a40bf5bad..8198b90c3 100644
+--- a/drivers/usb/mtu3/mtu3_core.c
++++ b/drivers/usb/mtu3/mtu3_core.c
+@@ -659,8 +659,10 @@ static void mtu3_regs_init(struct mtu3 *mtu)
+ 
+ 	/* U2/U3 detected by HW */
+ 	mtu3_writel(mbase, U3D_DEVICE_CONF, 0);
+-	/* vbus detected by HW */
+-	mtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
++	if (mtu->ssusb->force_vbus)
++		mtu3_setbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
++	else	/* vbus detected by HW */
++		mtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
+ 	/* use new QMU format when HW version >= 0x1003 */
+ 	if (mtu->gen2cp)
+ 		mtu3_writel(mbase, U3D_QFCR, ~0x0);
+diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
+index b4f4c776a..35e8389d1 100644
+--- a/drivers/usb/mtu3/mtu3_plat.c
++++ b/drivers/usb/mtu3/mtu3_plat.c
+@@ -272,6 +272,7 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
+ 		ssusb->dr_mode = USB_DR_MODE_OTG;
+ 
+ 	of_property_read_u32(node, "mediatek,u3p-dis-msk", &ssusb->u3p_dis_msk);
++	ssusb->force_vbus = of_property_read_bool(node, "mediatek,force-vbus");
+ 
+ 	if (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
+ 		goto out;
 diff --git a/drivers/usb/typec/tcpm/Kconfig b/drivers/usb/typec/tcpm/Kconfig
 index 00baa7503..849428476 100644
 --- a/drivers/usb/typec/tcpm/Kconfig
