@@ -44,8 +44,9 @@
 #define WDT_MODE_DUAL_EN	(1U << 6)
 
 /*
- * Progress marks in the other non-reset register (unused by the vendor; ATF prints it after
- * a watchdog reset, see boot73/lk-events.sh): 0x7e700000 + step.
+ * Progress marks in the other non-reset register (ATF prints it after a watchdog reset, see
+ * boot73/lk-events.sh): 0x7e700000 + step. Not unused: the preloader takes a non-zero value
+ * as the saved reset status and then sees an abnormal boot, so the test init clears it.
  */
 #define RGU_NONRST_REG	((volatile uint32_t *)0x1c00a020UL)
 #ifndef SHIM_HOST_TEST
