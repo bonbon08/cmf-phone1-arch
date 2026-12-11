@@ -158,6 +158,22 @@ else
     log "log saved ($n bytes), fastboot in 20 s"
     sleep 20
 fi
+# dual-role: host for a moment (xHCI and its root hub; nothing on the port), then device again
+role_test() {
+    r=$(ls -d /sys/class/usb_role/* 2>/dev/null | head -1)
+    [ -n "$r" ] || { log "usb role: no role switch"; return; }
+    log "usb role: $(basename $r) is $(cat $r/role), typec $(cat /sys/class/typec/port0/data_role 2>/dev/null)"
+    echo host > $r/role; sleep 5
+    log "usb role: now $(cat $r/role), misc_ctrl $(mmio 0x11201c84) u2_ctrl $(mmio 0x11203e50)"
+    dump "usb host" sh -c 'ls /sys/bus/usb/devices; for d in /sys/bus/usb/devices/usb*; do echo "$(basename $d): $(cat $d/product) $(cat $d/speed)"; done; dmesg | grep -i -E "xhci|usb usb|hub" | tail -15'
+    echo device > $r/role
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        sleep 1; grep -q configured /sys/class/udc/*/state && break
+    done
+    log "usb role: back to $(cat $r/role), udc $(cat /sys/class/udc/*/state) after $i s, misc_ctrl $(mmio 0x11201c84)"
+    save_log
+}
+role_test
 log "reboot to fastboot"
 # USB down first (run 41); NONRST_REG cleared again in case something wrote it (see above)
 echo "" > /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null

@@ -12,10 +12,10 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..cfde91081
+index 000000000..fd7517d55
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,140 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
@@ -110,9 +110,21 @@ index 000000000..cfde91081
 +	status = "okay";
 +};
 +
-+/* USB device only for now: the Type-C role switch comes with the MT6375 TCPC */
++/* dual-role, switched by the MT6375 Type-C port (tetris-mt6375.dtsi) */
 +&ssusb {
-+	dr_mode = "peripheral";
++	dr_mode = "otg";
++	usb-role-switch;
++	role-switch-default-mode = "peripheral";
++	status = "okay";
++
++	port {
++		usb_hs_role_switch: endpoint {
++			remote-endpoint = <&typec_hs>;
++		};
++	};
++};
++
++&ssusb_host {
 +	status = "okay";
 +};
 +
@@ -146,10 +158,10 @@ index 000000000..cfde91081
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..026b0d13f
+index 000000000..de9f8d960
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,445 @@
+@@ -0,0 +1,459 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -416,7 +428,21 @@ index 000000000..026b0d13f
 +			maximum-speed = "high-speed";
 +			/* VBUS only reaches the charger (MT6375), not the controller */
 +			mediatek,force-vbus;
++			#address-cells = <2>;
++			#size-cells = <2>;
++			ranges;
 +			status = "disabled";
++
++			/* the host side, for dual-role */
++			ssusb_host: usb@11200000 {
++				compatible = "mediatek,mt6878-xhci", "mediatek,mtk-xhci";
++				reg = <0 0x11200000 0 0x1000>;
++				reg-names = "mac";
++				interrupts = <GIC_SPI 385 IRQ_TYPE_LEVEL_HIGH 0>;
++				clocks = <&clk26m>;
++				clock-names = "sys_ck";
++				status = "disabled";
++			};
 +		};
 +
 +		xsphy: xs-phy@11f40000 {
@@ -735,7 +761,7 @@ index 000000000..d518cbba9
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-mt6375.dtsi b/arch/arm64/boot/dts/mediatek/tetris-mt6375.dtsi
 new file mode 100644
-index 000000000..8550238bb
+index 000000000..72e9a92f5
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/tetris-mt6375.dtsi
 @@ -0,0 +1,128 @@
@@ -852,7 +878,7 @@ index 000000000..8550238bb
 +					port@0 {
 +						reg = <0>;
 +						typec_hs: endpoint {
-+							/* remote-endpoint = <&usb_hs_role_switch>; (mtu3, no mainline node yet) */
++							remote-endpoint = <&usb_hs_role_switch>;
 +						};
 +					};
 +
