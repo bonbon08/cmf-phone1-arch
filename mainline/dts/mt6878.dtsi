@@ -264,7 +264,21 @@
 			maximum-speed = "high-speed";
 			/* VBUS only reaches the charger (MT6375), not the controller */
 			mediatek,force-vbus;
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
 			status = "disabled";
+
+			/* the host side, for dual-role */
+			ssusb_host: usb@11200000 {
+				compatible = "mediatek,mt6878-xhci", "mediatek,mtk-xhci";
+				reg = <0 0x11200000 0 0x1000>;
+				reg-names = "mac";
+				interrupts = <GIC_SPI 385 IRQ_TYPE_LEVEL_HIGH 0>;
+				clocks = <&clk26m>;
+				clock-names = "sys_ck";
+				status = "disabled";
+			};
 		};
 
 		xsphy: xs-phy@11f40000 {

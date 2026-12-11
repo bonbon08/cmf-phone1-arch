@@ -168,6 +168,8 @@ insert("arch/arm64/boot/dts/mediatek/Makefile",
 # MT6878 compatibles in bindings that already cover the IP block
 insert("Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml",
        "          - mediatek,mt8173-mtu3\n", "          - mediatek,mt6878-mtu3\n")
+insert("Documentation/devicetree/bindings/usb/mediatek,mtk-xhci.yaml",
+       "          - mediatek,mt7622-xhci\n", "          - mediatek,mt6878-xhci\n")
 insert("Documentation/devicetree/bindings/phy/mediatek,xsphy.yaml",
        "          - mediatek,mt7988-xsphy\n", "          - mediatek,mt6878-xsphy\n")
 
@@ -181,15 +183,17 @@ insert("drivers/usb/mtu3/mtu3_plat.c",
        "\tof_property_read_u32(node, \"mediatek,u3p-dis-msk\", &ssusb->u3p_dis_msk);\n",
        "\tssusb->force_vbus = of_property_read_bool(node, \"mediatek,force-vbus\");\n",
        after=True)
-p = T / "drivers/usb/mtu3/mtu3_core.c"
-s = p.read_text()
-old = "\t/* vbus detected by HW */\n\tmtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);\n"
-assert s.count(old) == 1
-p.write_text(s.replace(old,
-    "\tif (mtu->ssusb->force_vbus)\n"
-    "\t\tmtu3_setbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);\n"
-    "\telse\t/* vbus detected by HW */\n"
-    "\t\tmtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);\n"))
+insert("drivers/usb/mtu3/mtu3_core.c",
+       "\tmtu3_set_speed(mtu, mtu->speed);\n\n\t/* Initialize the default interrupts */\n",
+       "\tif (mtu->ssusb->force_vbus) {\t/* only while the device side runs */\n"
+       "\t\t/* the forced VBUS, not the OTG signals of the PHY */\n"
+       "\t\tmtu3_clrbits(mtu->ippc_base, SSUSB_U2_CTRL(0), SSUSB_U2_PORT_OTG_SEL);\n"
+       "\t\tmtu3_setbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);\n"
+       "\t}\n")
+insert("drivers/usb/mtu3/mtu3_core.c",
+       "\tmtu->is_active = 0;\n\tmtu3_dev_power_down(mtu);\n",
+       "\tif (mtu->ssusb->force_vbus)\n"
+       "\t\tmtu3_clrbits(mtu->mac_base, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);\n")
 insert("Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml", "  mediatek,u3p-dis-msk:\n",
        "  mediatek,force-vbus:\n"
        "    $ref: /schemas/types.yaml#/definitions/flag\n"

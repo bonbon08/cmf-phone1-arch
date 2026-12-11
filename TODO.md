@@ -8,6 +8,7 @@ add what you find.
 
 | What | How to test | Code |
 |---|---|---|
+| USB host on mainline 7.3 | a test boot (`mainline/test/boot73/run-test.sh`) with a USB stick or keyboard on an OTG adapter plugged in while it runs; its log (`out/boot73-log-<n>.txt`, "usb host" lines and dmesg) should show the device | `mainline/dts/mt6878-nothing-tetris.dts` (`&ssusb`), mtu3 changes in `mainline/apply-to-tree.sh` |
 | USB keyboard over an OTG adapter | plug it in; `cat /sys/class/usb_role/*/role` should say `host`, `journalctl -b \| grep tetris-usb-role` shows "host (Type-C stack)" | `rootfs/overlay/usr/local/bin/tetris-usb-role` |
 | Double-tap to wake (FT3519 port) | `sudo python3 mainline/test/gesture-test.py` on the phone, then double-tap the dark screen; touch must work after waking | `mainline/drivers/input/touchscreen/focaltech-ft3519.c` |
 | Torch tile in the control centre | Nothing shell → swipe down → "Taschenlampe" | Nothing_Wayland `shell/nothing_de/control.py` |
@@ -98,9 +99,15 @@ by `initramfs/init` right before the vendor module it replaces.
     Not needed (tested): IDDIG forced in the IPPC, the vendor's analog PHY values (ACR0-6).
     Reference dump of the vendor system: `out/usb-vendor-regs.txt` (regdump.ko; out/ is not in git).
     Also fixed: telnetd in the test init needed devpts. Next for USB:
-    - Type-C: mtu3 as role switch (dr_mode otg, `usb-role-switch`, port to the connector)
-      instead of forced peripheral; in host mode force-vbus must be off (the vendor clears it
-      in `ssusb_set_force_vbus(false)` for host) and VBUS comes from the MT6375 OTG boost.
+    - ~~Type-C role switch~~ done 11 Dec (runs 48-49): mtu3 is dual-role (`dr_mode = "otg"`,
+      `usb-role-switch`, default peripheral, endpoint to the connector's port@0), the xHCI
+      child `ssusb_host` registers its root hub (1 port). force-vbus only while the device
+      side runs (`mtu3_start`/`mtu3_stop`), and with it OTG_SEL cleared as the vendor does
+      (with OTG_SEL the port takes VBUS from the PHY's OTG signals: run 48 never connected).
+      Tested by writing `/sys/class/usb_role/*/role`: device → host (root hub) → device
+      (configured again after 1 s). Not tested: a real device on the port (needs the owner
+      with an OTG adapter: TCPM should then go source, enable the MT6375 OTG boost through
+      the TCPC's vbus-supply and switch the role to host).
     - "power ready off" every 10-20 s with BC1.2 (see Type-C above): did not break the USB
       session in run 44 (11 min), still to understand.
     - upstream: both mtu3/xsphy changes are small and generic, candidates to send.

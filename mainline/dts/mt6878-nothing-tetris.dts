@@ -92,9 +92,21 @@
 	status = "okay";
 };
 
-/* USB device only for now: the Type-C role switch comes with the MT6375 TCPC */
+/* dual-role, switched by the MT6375 Type-C port (tetris-mt6375.dtsi) */
 &ssusb {
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	status = "okay";
+
+	port {
+		usb_hs_role_switch: endpoint {
+			remote-endpoint = <&typec_hs>;
+		};
+	};
+};
+
+&ssusb_host {
 	status = "okay";
 };
 

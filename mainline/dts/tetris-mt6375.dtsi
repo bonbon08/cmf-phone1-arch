@@ -111,7 +111,7 @@
 					port@0 {
 						reg = <0>;
 						typec_hs: endpoint {
-							/* remote-endpoint = <&usb_hs_role_switch>; (mtu3, no mainline node yet) */
+							remote-endpoint = <&usb_hs_role_switch>;
 						};
 					};
 

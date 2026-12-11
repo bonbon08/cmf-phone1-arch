@@ -272,4 +272,5 @@ device (NCM network and ACM serial, high speed). Two changes to mainline code ma
 (`mainline/apply-to-tree.sh`): phy-mtk-xsphy takes the USB2 port out of the state the
 bootloader parks it in (forced pulldowns, suspend and transceiver), and mtu3 learnt the
 vendor's `mediatek,force-vbus`, because VBUS only reaches the MT6375 charger, never the
-controller. UFS, PMIC regulators, clocks and the display path are still missing.
+controller. The controller is dual-role, switched by the Type-C port; host mode brings up
+the xHCI root hub (a device on an OTG adapter is not tested yet). UFS, PMIC regulators, clocks and the display path are still missing.
