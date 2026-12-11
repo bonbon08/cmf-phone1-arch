@@ -38,7 +38,11 @@ dump() { # dump <label> <command...>: each output line into the kernel log, then
     save_log
 }
 
-log "alive: $(uname -r), $(cut -d' ' -f1 /proc/uptime) s"
+log "alive: $(uname -r), $(cut -d' ' -f1 /proc/uptime) s, shim mark $(mmio 0x1c00a020)"
+# The shim's progress mark in NONRST_REG must not survive into the next boot: the preloader
+# takes a non-zero NONRST_REG as the saved reset status (0x7e700004 parses to 0x8401C6, an
+# abnormal boot) and LK then boots this kernel again instead of entering fastboot (runs 34-41)
+mmio 0x1c00a020 0
 wdt() { # the top reset generator: mode, length, restart counter (vendor WDT_COUNTER 0x514)
     log "wdt at $(cut -d' ' -f1 /proc/uptime) s: mode $(mmio 0x1c00a000) length $(mmio 0x1c00a004) counter $(mmio 0x1c00a514) $(cat /sys/class/watchdog/watchdog0/state 2>/dev/null) timeleft $(cat /sys/class/watchdog/watchdog0/timeleft 2>/dev/null)"
 }
@@ -145,10 +149,10 @@ else
     sleep 20
 fi
 log "reboot to fastboot"
-# USB down first: with a USB session up, ATF's reset waited ("wait for system reset") until
-# a watchdog-type reset came, an abnormal boot for LK (run 41)
+# USB down first (run 41); NONRST_REG cleared again in case something wrote it (see above)
 echo "" > /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null
 echo 11201000.usb > /sys/bus/platform/drivers/mtu3/unbind 2>/dev/null
+mmio 0x1c00a020 0
 sync
 reboot-mode bootloader
 sleep 10

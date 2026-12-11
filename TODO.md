@@ -1,6 +1,6 @@
 # Open work
 
-Handoff list for the next session (state of 2026-12-05). The README's roadmap tables say *what*
+Handoff list for the next session (state of 2026-12-11). The README's roadmap tables say *what*
 works; this file says *what to do next* and where to start. Keep it current: strike what is done,
 add what you find.
 
@@ -100,17 +100,17 @@ by `initramfs/init` right before the vendor module it replaces.
       switch (dr_mode otg, xhci child) instead of the forced peripheral mode.
     The Arch Linux ARM busybox has no `devmem`: the test initramfs has `mmio` instead
     (`initramfs/tools/mmio.c`); the old `wdt` lines with devmem were empty.
-  - **Test loop**: LK takes a reset of the 7.3 kernel for an abnormal boot when the
-    preloader finds ram_console `wdt_status 0x8401C6` instead of `0x2` (boot mode and RAM
-    dropped, the test boots again in a loop until Power + Volume down; LK never falls back to
-    fastboot by itself). The shim clears the dual mode LK leaves in the watchdog (MODE 0x7d)
-    and sets the kernel stage in NONRST_REG2; runs 34-40 then came back on their own. Run
-    41 looped again: ATF printed "[RGU] wait for system reset" dozens of times, i.e. its
-    reset did not happen until another reset source came. New in 41: an active USB device
-    session (PHY ID forced). Next run (42, built, not run): the init unbinds the gadget and
-    mtu3 before rebooting. Ask the owner before each run until this is solid.
+  - **Test loop: fixed 11 Dec (run 42)**: the phone now returns to fastboot by itself
+    (64 s; expdb: `rst from: kernel`, `g_rgu_status 0x2`, `is abnormal boot: 0`). Before,
+    no run did (the owner used Power + Volume down every time; the "runs 34-40 came back on
+    their own" of 5 Dec was wrong). Cause: the preloader takes a non-zero NONRST_REG
+    (0x1c00a020) as the saved reset status, and the shim's progress mark 0x7e700004 parsed to
+    0x8401C6, an abnormal boot, after which LK booted the test kernel again. The test init
+    now clears NONRST_REG right after start and before the reboot. Still open: a hang before
+    the init (softdog or hardware watchdog reset) leaves the mark and will loop again; the
+    shim's dual-mode clearing and the USB unbind before the reboot stay, not proven needed.
   - Debug aids: the shim writes progress marks to NONRST_REG (0x1c00a020; ATF prints it on a
-    watchdog reset, `boot73/lk-events.sh`); the kernel console goes to ramoops in debug_met
+    watchdog reset, `boot73/lk-events.sh`; the init clears it, see above); the kernel console goes to ramoops in debug_met
     (`out/boot73-console-<n>.txt`, also after a hang if the RAM survives); softdog panics on
     a hang before the init.
   Still open from 4 Dec:
