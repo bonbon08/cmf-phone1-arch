@@ -12,10 +12,10 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..fd7517d55
+index 000000000..ad45a3247
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,142 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
@@ -110,11 +110,13 @@ index 000000000..fd7517d55
 +	status = "okay";
 +};
 +
-+/* dual-role, switched by the MT6375 Type-C port (tetris-mt6375.dtsi) */
++/*
++ * dual-role, switched by the MT6375 Type-C port (tetris-mt6375.dtsi); host until the port
++ * says otherwise: the xHCI probe times out when the device side owns the port
++ */
 +&ssusb {
 +	dr_mode = "otg";
 +	usb-role-switch;
-+	role-switch-default-mode = "peripheral";
 +	status = "okay";
 +
 +	port {
@@ -158,10 +160,10 @@ index 000000000..fd7517d55
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..de9f8d960
+index 000000000..5397924a8
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,459 @@
+@@ -0,0 +1,540 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -294,7 +296,21 @@ index 000000000..de9f8d960
 +		clock-output-names = "clk26m";
 +	};
 +
-+	/* until there is an MT6878 clock driver: the rates the bootloader set */
++	clk32k: oscillator-32k {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <32000>;
++		clock-output-names = "clk32k";
++	};
++
++	ulposc: oscillator-ulposc {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <260000000>;
++		clock-output-names = "ulposc";
++	};
++
++	/* until the consumers use the MT6878 clock drivers: the rates the bootloader set */
 +	i2c_clk: i2c-clock {
 +		compatible = "fixed-clock";
 +		#clock-cells = <0>;
@@ -347,6 +363,73 @@ index 000000000..de9f8d960
 +					affinity = <&cpu4 &cpu5 &cpu6 &cpu7>;
 +				};
 +			};
++		};
++
++		/* clock controllers (drivers/clk/mediatek/clk-mt6878-*.c) */
++		topckgen: clock-controller@10000000 {
++			compatible = "mediatek,mt6878-topckgen";
++			reg = <0 0x10000000 0 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		infracfg_ao: clock-controller@10001000 {
++			compatible = "mediatek,mt6878-infracfg-ao";
++			reg = <0 0x10001000 0 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		apmixedsys: clock-controller@1000c000 {
++			compatible = "mediatek,mt6878-apmixedsys";
++			reg = <0 0x1000c000 0 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		pericfg_ao: clock-controller@11036000 {
++			compatible = "mediatek,mt6878-pericfg-ao";
++			reg = <0 0x11036000 0 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		imp_iic_wrap_c: clock-controller@11281000 {
++			compatible = "mediatek,mt6878-imp-iic-wrap-c";
++			reg = <0 0x11281000 0 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		ufscfg_ao: clock-controller@112b8000 {
++			compatible = "mediatek,mt6878-ufscfg-ao";
++			reg = <0 0x112b8000 0 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		ufscfg_pdn: clock-controller@112bb000 {
++			compatible = "mediatek,mt6878-ufscfg-pdn";
++			reg = <0 0x112bb000 0 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		imp_iic_wrap_e: clock-controller@11c25000 {
++			compatible = "mediatek,mt6878-imp-iic-wrap-e";
++			reg = <0 0x11c25000 0 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		imp_iic_wrap_es: clock-controller@11d73000 {
++			compatible = "mediatek,mt6878-imp-iic-wrap-es";
++			reg = <0 0x11d73000 0 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		imp_iic_wrap_w: clock-controller@11e04000 {
++			compatible = "mediatek,mt6878-imp-iic-wrap-w";
++			reg = <0 0x11e04000 0 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		vlpckgen: clock-controller@1c012000 {
++			compatible = "mediatek,mt6878-vlpckgen";
++			reg = <0 0x1c012000 0 0x1000>;
++			#clock-cells = <1>;
 +		};
 +
 +		pio: pinctrl@10005000 {
@@ -918,10 +1001,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..55552ce1d
+index 000000000..b0a3e689e
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,52 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -973,3 +1056,4 @@ index 000000000..55552ce1d
 +CONFIG_USB_CONFIGFS_ACM=y
 +CONFIG_SOFT_WATCHDOG=y
 +CONFIG_WATCHDOG_SYSFS=y
++CONFIG_COMMON_CLK_MT6878=y

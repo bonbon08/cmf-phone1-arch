@@ -92,11 +92,13 @@
 	status = "okay";
 };
 
-/* dual-role, switched by the MT6375 Type-C port (tetris-mt6375.dtsi) */
+/*
+ * dual-role, switched by the MT6375 Type-C port (tetris-mt6375.dtsi); host until the port
+ * says otherwise: the xHCI probe times out when the device side owns the port
+ */
 &ssusb {
 	dr_mode = "otg";
 	usb-role-switch;
-	role-switch-default-mode = "peripheral";
 	status = "okay";
 
 	port {

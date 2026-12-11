@@ -105,7 +105,11 @@ by `initramfs/init` right before the vendor module it replaces.
       side runs (`mtu3_start`/`mtu3_stop`), and with it OTG_SEL cleared as the vendor does
       (with OTG_SEL the port takes VBUS from the PHY's OTG signals: run 48 never connected).
       Tested by writing `/sys/class/usb_role/*/role`: device → host (root hub) → device
-      (configured again after 1 s). Not tested: a real device on the port (needs the owner
+      (configured again after 1 s). Correction (11 Dec, runs 49-53): since run 49 the
+      xHCI probe at boot timed out (-110) because the device side already owned the port
+      (the root hub in the role test came from run 48). Fixed on `driver/mt6878-clk`:
+      default role host (no `role-switch-default-mode`), `mtu3_stop` sets OTG_SEL again;
+      run 53: xHCI probes at boot. Not tested: a real device on the port (needs the owner
       with an OTG adapter: TCPM should then go source, enable the MT6375 OTG boost through
       the TCPC's vbus-supply and switch the role to host).
     - "power ready off" every 10-20 s with BC1.2 (see Type-C above): did not break the USB
@@ -129,8 +133,25 @@ by `initramfs/init` right before the vendor module it replaces.
     a hang before the init.
   Still open from 4 Dec:
   1. touch: no answer (its vdd is a PMIC LDO); needs the MT6363/MT6369 regulators (SPMI)
-  2. an MT6878 clock driver (vendor `clk-mt6878*.c` as the template, mainline's mt8188/mt8196
-     clock drivers as the model); then real clocks for I2C/UART/USB instead of the fixed ones
+  2. **MT6878 clock drivers: written 11 Dec, branch `driver/mt6878-clk` (not merged)**:
+     `mainline/drivers/clk/mediatek/clk-mt6878-{apmixedsys,topckgen,vlpckgen,peri}.c` and
+     `mainline/include/dt-bindings/clock/mediatek,mt6878-clk.h`, generated from the vendor
+     driver by `mainline/tools/gen-mt6878-clk.py` (403 clocks: 10 PLLs, topckgen, VLP,
+     infra/peri/I2C-wrap/UFS gates; hardware-voter muxes as plain parent selectors; GPU PLLs
+     left out). W=1 clean. Run 52: all bind, 308 of 347 rates equal the vendor's
+     (`out/clk-vendor-summary.txt`); the rest are runtime state (audio, SPI1, VENC, CPU DVFS)
+     or vendor naming bugs. The PLLs use the set/clr ops (the generic ones write power bits
+     at offset 0). Open: dt-schema binding files for the new compatibles, CLK_IS_CRITICAL
+     for bus clocks before dropping `clk_ignore_unused`, then the consumers (I2C, UART, USB,
+     SPI) on real clocks instead of the fixed ones.
+     **Blocker since run 50: the test kernel oopses** in `rcu_free_sheaf` (`barn =
+     s->per_node[sheaf->node]` with `sheaf->node` overwritten by stale RAM from the vendor
+     boot, a tagged Android pointer `0xb4…`), at 2-16 s. Layout dependent: runs 54-56 with
+     fewer or no clock nodes crash too (the kernel image changed), run 52 (`slub_debug`)
+     and 57 (`memtest=4`) did not; `init_on_alloc=1` and `memtest=1` did not help. memtest
+     found no foreign writes during its window. Next: KASAN (`SW_TAGS`, check the shim's
+     image size limit), or upstream slab sheaf fixes after v7.3, or `slab_nomerge`/disabling
+     the kfree_rcu sheaves to see whether the sheaf code itself is involved.
   3. PMIC regulators (MT6363/MT6369 on SPMI: mainline has mt6363 bits, check), UFS with its
      PHY and clocks (storage for the rootfs)
 - **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`
