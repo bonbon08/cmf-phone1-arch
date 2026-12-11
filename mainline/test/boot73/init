@@ -72,27 +72,37 @@ usb_gadget() {
     printf 'start 172.16.42.2\nend 172.16.42.2\ninterface usb0\noption subnet 255.255.255.0\nlease_file /tmp/udhcpd.leases\n' > /tmp/udhcpd.conf
     touch /tmp/udhcpd.leases
     udhcpd /tmp/udhcpd.conf
+    mkdir -p /dev/pts && mount -t devpts devpts /dev/pts    # telnetd needs ptys
     telnetd -l /bin/sh
     # a shell on the ACM serial port too
     (while :; do setsid sh -c 'exec sh </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 1; done) &
     log "usb: gadget on $udc, state $(cat /sys/class/udc/$udc/state)"
 }
 usb_gadget && USB=1
-# USB2 PHY: what the bootloader left (UART mode, forced suspend/transceiver, GPIO mode?),
-# then clear what the vendor PHY driver clears at power on, and look at the UDC
+# USB2 PHY: what the bootloader left (parked: forced pulldowns, suspend, transceiver) and what
+# the PHY driver made of it; run 46 tests whether the init still has to clear it
 phy_regs() { for o in 0x300 0x318 0x320 0x324 0x368 0x36c; do printf '%s=%s ' $o $(mmio $(printf 0x%x $((0x11f40000 + o)))); done; }
-log "usb phy before: $(phy_regs)"
-v=$(mmio 0x11f40368); mmio 0x11f40368 $(printf 0x%x $(( v & ~0x04BE3CFC )))
-v=$(mmio 0x11f4036c); mmio 0x11f4036c $(printf 0x%x $(( (v & ~0x10000) | 0x202 )))    # ID: device
-v=$(mmio 0x11f40320); mmio 0x11f40320 $(printf 0x%x $(( v & ~0x300 )))
-log "usb phy after: $(phy_regs)"
-if [ -n "$USB" ]; then      # connect again, now that the PHY is out of its parked state
-    g=/sys/kernel/config/usb_gadget/g1
-    echo "" > $g/UDC; sleep 1; ls /sys/class/udc > $g/UDC
+log "usb phy: $(phy_regs)"
+if [ -n "$USB" ]; then
     for i in 1 2 3 4 5 6 7 8 9 10; do
         sleep 1; log "usb: udc $(cat /sys/class/udc/*/state), phy $(mmio 0x11f40368) $(mmio 0x11f4036c)"
+        grep -q configured /sys/class/udc/*/state && break
     done
 fi
+# the same ranges as out/usb-vendor-regs.txt (regdump.ko on the vendor system, USB up)
+regs() { # regs <label> <base> <len>: four words per line
+    o=0
+    while [ $o -lt $(($3)) ]; do
+        a=$(($2 + o))
+        log "regs $1 $(printf %08x $a): $(mmio $(printf 0x%x $a)) $(mmio $(printf 0x%x $((a + 4)))) $(mmio $(printf 0x%x $((a + 8)))) $(mmio $(printf 0x%x $((a + 12))))"
+        o=$((o + 16))
+    done
+}
+regs phy 0x11f40000 0x400
+regs ippc 0x11203e00 0x100
+regs mac 0x11201000 0x100
+save_log
+log "usb: misc_ctrl $(mmio 0x11201c84) u2_ctrl $(mmio 0x11203e50) otg_sts $(mmio 0x11203e18)"
 save_log
 
 # our ports (the MT6375 core is built in)

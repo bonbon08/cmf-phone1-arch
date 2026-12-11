@@ -75,9 +75,17 @@ by `initramfs/init` right before the vendor module it replaces.
     board dts (the shim keeps it instead of LK's `mblock-15-framebuffer`); fbcon shows the
     console on the display (seen by the owner, run 27). The "no-map hangs" of 4 Dec were a
     shim bug (an unaligned 64-bit load with the MMU off; now `-mstrict-align`, `fdt64_ld`).
-  - **USB device** (runs 35-41): mtu3 + XS-PHY probe, the init's NCM+ACM gadget binds; the
-    PC does not enumerate it yet. Found and fixed so far:
-    - Type-C: the MT6375 TCPC now reports the attach (sink, `SNK_READY`, usb-role device).
+  - **USB device works (11 Dec, runs 44-47)**: the PC enumerates the phone under 7.3 (NCM
+    network with telnet at 172.16.42.1, ACM serial shell on `/dev/ttyACM0`, high speed;
+    "configured" 1.2 s after boot). Two causes, both fixed in mainline code that
+    `mainline/apply-to-tree.sh` changes (in `patches/mainline/0001`/`0002`):
+    - the controller sees no VBUS (it only reaches the MT6375): mtu3 now supports the vendor's
+      `mediatek,force-vbus` (VBUS_FRC_EN | VBUS_ON in U3D_MISC_CTRL; mainline cleared them),
+      set in `mt6878.dtsi`. IPPC OTG_STS then shows VBUS valid as on the vendor system.
+    - the bootloader parks the USB2 PHY (U2PHYDTM0 0x02be00d4: forced pulldowns, suspend,
+      transceiver): phy-mtk-xsphy's port init now clears UART/GPIO mode and the forced
+      line states, as phy-mtk-tphy does (DTM0 then 0x02000000 = vendor).
+    - Type-C (5 Dec): the MT6375 TCPC now reports the attach (sink, `SNK_READY`, usb-role device).
       Cause: our driver never wrote TCPC_ALERT_MASK (the TCPCI core only computes it; its
       own I2C driver writes it), and the software reset in `init` re-set the "all registers
       reset" fault after the core had cleared it: the unhandled fault alert kept the alert
@@ -87,17 +95,16 @@ by `initramfs/init` right before the vendor module it replaces.
       to Look4Connection delay of the vendor (`start_drp_toggling`). Debug: module parameter
       `tcpci_mt6375.poll=1` (on the kernel command line; the init passes it to modprobe).
       "power ready off" still comes now and then (every 10-20 s), each time BC1.2 runs again.
-    - USB2 PHY: the bootloader leaves it parked: U2PHYDTM0 0x02be00d4 (all force bits:
-      D+/D- pulldowns, suspend, transceiver), DTM1 0x24. The vendor PHY driver clears that
-      at power on and forces ID to device in device mode; with the vendor system running,
-      DTM0 0x02000000, DTM1 0x00000226, ACR6 0x40100492 (ours 0x00100442), ACR1 0x00847700.
-      The test init sets DTM0/DTM1 like the vendor through `mmio` (iomem=relaxed): still no
-      bus reset from the PC. To try next: the remaining PHY differences (ACR6 REV6/REV1,
-      calibration, `u2_phy_lpm_pll_set`), the 3.3 V PHY supply (MT6369 VUSB, no driver,
-      dummy regulator), the HL5280 switch state, the mtu3 IPPC registers against the vendor
-      (`mainline/test/boot73/regdump` on the vendor kernel). Then put the PHY clean-up into
-      phy-mtk-xsphy (like phy-mtk-tphy does) and wire mtu3 to the Type-C connector as a role
-      switch (dr_mode otg, xhci child) instead of the forced peripheral mode.
+    Not needed (tested): IDDIG forced in the IPPC, the vendor's analog PHY values (ACR0-6).
+    Reference dump of the vendor system: `out/usb-vendor-regs.txt` (regdump.ko; out/ is not in git).
+    Also fixed: telnetd in the test init needed devpts. Next for USB:
+    - Type-C: mtu3 as role switch (dr_mode otg, `usb-role-switch`, port to the connector)
+      instead of forced peripheral; in host mode force-vbus must be off (the vendor clears it
+      in `ssusb_set_force_vbus(false)` for host) and VBUS comes from the MT6375 OTG boost.
+    - "power ready off" every 10-20 s with BC1.2 (see Type-C above): did not break the USB
+      session in run 44 (11 min), still to understand.
+    - upstream: both mtu3/xsphy changes are small and generic, candidates to send.
+    - the 3.3 V PHY supply (MT6369 VUSB) still runs as the bootloader left it (dummy regulator).
     The Arch Linux ARM busybox has no `devmem`: the test initramfs has `mmio` instead
     (`initramfs/tools/mmio.c`); the old `wdt` lines with devmem were empty.
   - **Test loop: fixed 11 Dec (run 42)**: the phone now returns to fastboot by itself

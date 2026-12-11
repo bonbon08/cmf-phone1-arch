@@ -387,7 +387,7 @@ index 0bed847bb..f94d1c54f 100644
        - const: mediatek,xsphy
  
 diff --git a/Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml b/Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml
-index d148e938d..d57f2caf0 100644
+index d148e938d..f8b05ba03 100644
 --- a/Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml
 +++ b/Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml
 @@ -22,6 +22,7 @@ properties:
@@ -398,6 +398,19 @@ index d148e938d..d57f2caf0 100644
            - mediatek,mt8173-mtu3
            - mediatek,mt8183-mtu3
            - mediatek,mt8186-mtu3
+@@ -206,6 +207,12 @@ properties:
+             109 - used by mt8196, IP2, specific 1.09;
+             enum: [1, 2, 101, 102, 103, 105, 106, 107, 108, 109]
+ 
++  mediatek,force-vbus:
++    $ref: /schemas/types.yaml#/definitions/flag
++    description:
++      The controller has no VBUS input (VBUS goes only to a charger), so the
++      device controller is given a valid VBUS by force.
++
+   mediatek,u3p-dis-msk:
+     $ref: /schemas/types.yaml#/definitions/uint32
+     description: The mask to disable u3ports, bit0 for u3port0,
 diff --git a/include/dt-bindings/iio/adc/mediatek,mt6375-adc.h b/include/dt-bindings/iio/adc/mediatek,mt6375-adc.h
 new file mode 100644
 index 000000000..0eb9b7a80

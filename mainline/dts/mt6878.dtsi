@@ -262,6 +262,8 @@
 			clocks = <&clk26m>;
 			clock-names = "sys_ck";
 			maximum-speed = "high-speed";
+			/* VBUS only reaches the charger (MT6375), not the controller */
+			mediatek,force-vbus;
 			status = "disabled";
 		};
 

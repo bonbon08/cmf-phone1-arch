@@ -279,5 +279,8 @@ Bauanleitung: [mainline/README.md](../../mainline/README.md). Der Kernel bootet 
 ein Test-Initramfs (über einen Boot-Shim, siehe mainline/README.md); die MT6375-Treiber, die
 Vibration und die Blitz-LED laufen darauf, simpledrm zeigt die Konsole auf dem Framebuffer des
 Bootloaders (ein no-map-Knoten unter reserved-memory), und der USB-Device-Controller (mtu3 mit
-dem XS-PHY) bindet, und der Type-C-Port des MT6375 meldet den Anschluss; der PC erkennt das
-Gerät noch nicht (der Bootloader lässt den USB2-PHY geparkt zurück). Es fehlen noch UFS, PMIC-Regler, Takte und der Display-Pfad.
+dem XS-PHY) bindet, und der Type-C-Port des MT6375 meldet den Anschluss; seit dem 11. Dez. erkennt der PC das Telefon als USB-Gerät (NCM-Netzwerk
+und ACM-Seriell, High Speed). Dafür waren zwei Änderungen an Mainline-Code nötig
+(`mainline/apply-to-tree.sh`): phy-mtk-xsphy holt den USB2-Port aus dem Zustand, in dem der
+Bootloader ihn parkt (erzwungene Pulldowns, Suspend und Transceiver), und mtu3 kennt jetzt das
+`mediatek,force-vbus` des Herstellers, weil VBUS nur am Lader MT6375 ankommt, nie am Controller. Es fehlen noch UFS, PMIC-Regler, Takte und der Display-Pfad.
