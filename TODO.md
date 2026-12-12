@@ -142,8 +142,17 @@ by `initramfs/init` right before the vendor module it replaces.
      (`out/clk-vendor-summary.txt`); the rest are runtime state (audio, SPI1, VENC, CPU DVFS)
      or vendor naming bugs. The PLLs use the set/clr ops (the generic ones write power bits
      at offset 0). Open: dt-schema binding files for the new compatibles, CLK_IS_CRITICAL
-     for bus clocks before dropping `clk_ignore_unused`, then the consumers (I2C, UART, USB,
-     SPI) on real clocks instead of the fixed ones.
+     for bus clocks before dropping `clk_ignore_unused`.
+     **Consumers on the real clocks (12 Dec, runs 81-82)**: the 13 I2C buses (I2C-wrapper
+     gate + `peraop_dma_b`), UART0/1 (`peraop_uart0/1`) and USB (`top_usb_sel`,
+     `top_usb_xhci_sel`) in `mt6878.dtsi`; the fixed `i2c_clk`/`dma_clk` are gone. All
+     devices bind as in run 80, USB is configured at high speed. Run 81 found a driver bug: the
+     I2C-wrapper registers only answer while `top_i2c_sel` runs, which the I2C driver now gates
+     between transfers, so reading `clk_summary` took an external abort; the I2C-wrapper
+     gates have `CLK_OPS_PARENT_ENABLE` now (as upstream mt8196 does). Not wired yet:
+     `peraop_ssusb0_frmcnt` (the mtu3 binding wants the clocks in a fixed order before
+     `frmcnt_ck`; on through `clk_ignore_unused`) and SPI (no SPI device used yet). The
+     test boot has `oops=panic` now, so an oops under a spinlock no longer hangs the run.
      The `rcu_free_sheaf` oops of runs 50-63 is fixed (12 Dec): a bug in mainline 7.3's
      `pinctrl-mtk-mt6878.h`, whose EINT table leaves out GPIO117-195 (137 entries for
      `ap_num` 216). `mtk_eint_do_init` read past the table and wrote u16 pin numbers at

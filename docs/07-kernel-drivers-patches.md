@@ -261,8 +261,9 @@ The driver exposes the motor as a force-feedback device, so `feedbackd` can use 
 FT3519, LM3644, MT6375 core, Type-C, charger, ADC and gauge) with Kconfig and Makefile entries,
 their bindings, the MT6878 SoC dtsi (`mainline/dts/mt6878.dtsi`), the phone's device tree
 `mt6878-nothing-tetris.dts` and the config fragment `tetris.config`. Mainline 7.3 already has the
-MT6878 pin controller and I2C; there is no clock driver, so the device tree uses fixed clocks at
-the bootloader's rates and the command line has `clk_ignore_unused`. The bootloader adds the
+MT6878 pin controller and I2C, but no clock driver: ours is in `mainline/drivers/clk/mediatek/`
+(generated from the vendor driver), and I2C, UART and USB take their clocks from it. The
+command line still has `clk_ignore_unused`. The bootloader adds the
 memory size and the reserved memory. Build steps: [mainline/README.md](../mainline/README.md).
 The kernel boots on the phone into a test initramfs (through a boot shim, see mainline/README.md);
 the MT6375 drivers, haptics and the flash LED run on it, simpledrm shows the console on the

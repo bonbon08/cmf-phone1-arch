@@ -14,6 +14,7 @@
  * ("mblock-*": TEE, modem, SCP, ...) and the memory size to whatever device tree it boots.
  */
 
+#include <dt-bindings/clock/mediatek,mt6878-clk.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/gpio/gpio.h>
@@ -142,21 +143,6 @@
 		#clock-cells = <0>;
 		clock-frequency = <260000000>;
 		clock-output-names = "ulposc";
-	};
-
-	/* until the consumers use the MT6878 clock drivers: the rates the bootloader set */
-	i2c_clk: i2c-clock {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <124800000>;
-		clock-output-names = "i2c";
-	};
-
-	dma_clk: dma-clock {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <156000000>;
-		clock-output-names = "peri_dma";
 	};
 
 	psci {
@@ -316,7 +302,7 @@
 			compatible = "mediatek,mt6577-uart";
 			reg = <0 0x11001000 0 0x1000>;
 			interrupts = <GIC_SPI 397 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&clk26m>, <&clk26m>;
+			clocks = <&clk26m>, <&pericfg_ao CLK_PERAOP_UART0>;
 			clock-names = "baud", "bus";
 			status = "disabled";
 		};
@@ -325,14 +311,14 @@
 			compatible = "mediatek,mt6577-uart";
 			reg = <0 0x11002000 0 0x1000>;
 			interrupts = <GIC_SPI 398 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&clk26m>, <&clk26m>;
+			clocks = <&clk26m>, <&pericfg_ao CLK_PERAOP_UART1>;
 			clock-names = "baud", "bus";
 			status = "disabled";
 		};
 
 		/*
-		 * USB 2.0 dual-role controller and its PHY. No power domain and clock driver
-		 * yet: they run as the bootloader left them (it uses USB for fastboot).
+		 * USB 2.0 dual-role controller and its PHY. No power domain driver yet: the
+		 * SSUSB domain stays as the bootloader left it (it uses USB for fastboot).
 		 */
 		ssusb: usb@11201000 {
 			compatible = "mediatek,mt6878-mtu3", "mediatek,mtu3";
@@ -340,8 +326,8 @@
 			reg-names = "mac", "ippc";
 			interrupts = <GIC_SPI 384 IRQ_TYPE_LEVEL_HIGH 0>;
 			phys = <&u2port0 PHY_TYPE_USB2>;
-			clocks = <&clk26m>;
-			clock-names = "sys_ck";
+			clocks = <&topckgen CLK_TOP_USB_TOP_SEL>, <&clk26m>;
+			clock-names = "sys_ck", "ref_ck";
 			maximum-speed = "high-speed";
 			/* VBUS only reaches the charger (MT6375), not the controller */
 			mediatek,force-vbus;
@@ -356,8 +342,8 @@
 				reg = <0 0x11200000 0 0x1000>;
 				reg-names = "mac";
 				interrupts = <GIC_SPI 385 IRQ_TYPE_LEVEL_HIGH 0>;
-				clocks = <&clk26m>;
-				clock-names = "sys_ck";
+				clocks = <&topckgen CLK_TOP_USB_XHCI_SEL>, <&clk26m>;
+				clock-names = "sys_ck", "ref_ck";
 				status = "disabled";
 			};
 		};
@@ -385,7 +371,7 @@
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11c20000 0 0x1000>, <0 0x11300200 0 0x80>;
 			interrupts = <GIC_SPI 400 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&i2c_clk>, <&dma_clk>;
+			clocks = <&imp_iic_wrap_e CLK_IMP_E_S_I3C0_W1S>, <&pericfg_ao CLK_PERAOP_DMA_B>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;
@@ -397,7 +383,7 @@
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11c21000 0 0x1000>, <0 0x11300280 0 0x80>;
 			interrupts = <GIC_SPI 401 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&i2c_clk>, <&dma_clk>;
+			clocks = <&imp_iic_wrap_e CLK_IMP_E_S_I3C1_W1S>, <&pericfg_ao CLK_PERAOP_DMA_B>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;
@@ -409,7 +395,7 @@
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11c22000 0 0x1000>, <0 0x11300300 0 0x100>;
 			interrupts = <GIC_SPI 402 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&i2c_clk>, <&dma_clk>;
+			clocks = <&imp_iic_wrap_e CLK_IMP_E_S_I3C2_W1S>, <&pericfg_ao CLK_PERAOP_DMA_B>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;
@@ -421,7 +407,7 @@
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11e00000 0 0x1000>, <0 0x11300400 0 0x80>;
 			interrupts = <GIC_SPI 403 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&i2c_clk>, <&dma_clk>;
+			clocks = <&imp_iic_wrap_w CLK_IMP_W_S_I3C3_W1S>, <&pericfg_ao CLK_PERAOP_DMA_B>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;
@@ -433,7 +419,7 @@
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11c23000 0 0x1000>, <0 0x11300480 0 0x100>;
 			interrupts = <GIC_SPI 404 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&i2c_clk>, <&dma_clk>;
+			clocks = <&imp_iic_wrap_e CLK_IMP_E_S_I3C4_W1S>, <&pericfg_ao CLK_PERAOP_DMA_B>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;
@@ -445,7 +431,7 @@
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11280000 0 0x1000>, <0 0x11300580 0 0x80>;
 			interrupts = <GIC_SPI 405 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&i2c_clk>, <&dma_clk>;
+			clocks = <&imp_iic_wrap_c CLK_IM_C_S_I3C5_W1S>, <&pericfg_ao CLK_PERAOP_DMA_B>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;
@@ -457,7 +443,7 @@
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11e01000 0 0x1000>, <0 0x11300600 0 0x80>;
 			interrupts = <GIC_SPI 406 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&i2c_clk>, <&dma_clk>;
+			clocks = <&imp_iic_wrap_w CLK_IMP_W_S_I3C6_W1S>, <&pericfg_ao CLK_PERAOP_DMA_B>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;
@@ -469,7 +455,7 @@
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11e02000 0 0x1000>, <0 0x11300680 0 0x100>;
 			interrupts = <GIC_SPI 407 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&i2c_clk>, <&dma_clk>;
+			clocks = <&imp_iic_wrap_w CLK_IMP_W_S_I3C7_W1S>, <&pericfg_ao CLK_PERAOP_DMA_B>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;
@@ -481,7 +467,7 @@
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11e03000 0 0x1000>, <0 0x11300780 0 0x100>;
 			interrupts = <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&i2c_clk>, <&dma_clk>;
+			clocks = <&imp_iic_wrap_w CLK_IMP_W_S_I3C8_W1S>, <&pericfg_ao CLK_PERAOP_DMA_B>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;
@@ -493,7 +479,7 @@
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11c24000 0 0x1000>, <0 0x11300880 0 0x100>;
 			interrupts = <GIC_SPI 409 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&i2c_clk>, <&dma_clk>;
+			clocks = <&imp_iic_wrap_e CLK_IMP_E_S_I3C9_W1S>, <&pericfg_ao CLK_PERAOP_DMA_B>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;
@@ -505,7 +491,7 @@
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11d70000 0 0x1000>, <0 0x11300980 0 0x80>;
 			interrupts = <GIC_SPI 410 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&i2c_clk>, <&dma_clk>;
+			clocks = <&imp_iic_wrap_es CLK_IMP_ES_S_I3C10_W1S>, <&pericfg_ao CLK_PERAOP_DMA_B>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;
@@ -517,7 +503,7 @@
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11d71000 0 0x1000>, <0 0x11300a00 0 0x80>;
 			interrupts = <GIC_SPI 411 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&i2c_clk>, <&dma_clk>;
+			clocks = <&imp_iic_wrap_es CLK_IMP_ES_S_I3C11_W1S>, <&pericfg_ao CLK_PERAOP_DMA_B>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;
@@ -529,7 +515,7 @@
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11d72000 0 0x1000>, <0 0x11300a80 0 0x80>;
 			interrupts = <GIC_SPI 412 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&i2c_clk>, <&dma_clk>;
+			clocks = <&imp_iic_wrap_es CLK_IMP_ES_S_I3C12_W1S>, <&pericfg_ao CLK_PERAOP_DMA_B>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;

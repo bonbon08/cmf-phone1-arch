@@ -9,7 +9,8 @@
 #   mainline/test/build-boot73.sh [tree]
 # Environment: SHIM_BOOTARGS (plus SHIM_BOOTARGS_EXTRA) is appended to LK's command line
 # (default below: the console into ramoops in debug_met; both watchdogs fed by the init, the
-# software one running from boot with a panic for a hang before the init; /dev/mem open for
+# software one running from boot with a panic for a hang before the init; oops=panic, so an
+# oops under a spinlock ends in the warm reboot instead of a hang; /dev/mem open for
 # the reset generator's registers); EXTRA_CMDLINE goes into vendor_boot's command line.
 set -euo pipefail
 R=$(realpath "$(dirname "$0")/../..")
@@ -76,7 +77,7 @@ echo "initramfs modules: $(find "$I/lib/modules" -name '*.ko' | wc -l)"
 DTB=$B/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dtb
 SH=$R/mainline/test/boot73/shim
 SB=$OUT/boot73-shim
-SHIM_BOOTARGS="${SHIM_BOOTARGS-ramoops.mem_address=0x9f6ff000 ramoops.mem_size=0x100000 ramoops.console_size=0x100000 ramoops.record_size=0 ramoops.pmsg_size=0 ramoops.ftrace_size=0 watchdog.handle_boot_enabled=0 iomem=relaxed softdog.soft_active_on_boot=1 softdog.soft_margin=90 softdog.soft_panic=1 ignore_loglevel}${SHIM_BOOTARGS_EXTRA:+ $SHIM_BOOTARGS_EXTRA}"
+SHIM_BOOTARGS="${SHIM_BOOTARGS-ramoops.mem_address=0x9f6ff000 ramoops.mem_size=0x100000 ramoops.console_size=0x100000 ramoops.record_size=0 ramoops.pmsg_size=0 ramoops.ftrace_size=0 watchdog.handle_boot_enabled=0 iomem=relaxed softdog.soft_active_on_boot=1 softdog.soft_margin=90 softdog.soft_panic=1 oops=panic ignore_loglevel}${SHIM_BOOTARGS_EXTRA:+ $SHIM_BOOTARGS_EXTRA}"
 LLVM=$R/toolchain/clang-r487747c/bin
 rm -rf "$SB"; mkdir -p "$SB"
 # -mstrict-align: the shim runs with the MMU off, where every access is to device memory and
