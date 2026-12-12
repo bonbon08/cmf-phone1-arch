@@ -29,8 +29,14 @@ for f in "$R"/mainline/dts/*; do
         install -m644 "$f" "$T/arch/arm64/boot/dts/mediatek/"
 done
 install -m644 "$R/mainline/configs/tetris.config" "$T/arch/arm64/configs/tetris.config"
+# EXTRA_CONFIG: an optional extra fragment for debug builds (e.g. KASAN)
+FRAGS=(tetris.config)
+if [[ -n ${EXTRA_CONFIG:-} ]]; then
+    install -m644 "$EXTRA_CONFIG" "$T/arch/arm64/configs/tetris-extra.config"
+    FRAGS+=(tetris-extra.config)
+fi
 
-"${MK[@]}" -s defconfig tetris.config
+"${MK[@]}" -s defconfig "${FRAGS[@]}"
 "${MK[@]}" -j"$(nproc)" Image modules mediatek/mt6878-nothing-tetris.dtb
 KVER=$(cat "$B/include/config/kernel.release")
 

@@ -25,6 +25,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/clk/mediatek/clk-mt6878-topckgen.c \
          drivers/clk/mediatek/clk-mt6878-vlpckgen.c \
          drivers/clk/mediatek/clk-mt6878-peri.c \
+         drivers/pinctrl/mediatek/pinctrl-mtk-mt6878.h \
          include/dt-bindings/clock/mediatek,mt6878-clk.h \
          include/dt-bindings/iio/adc/mediatek,mt6375-adc.h \
          Documentation/devicetree/bindings/input/richtek,rt6010-haptic.yaml \
