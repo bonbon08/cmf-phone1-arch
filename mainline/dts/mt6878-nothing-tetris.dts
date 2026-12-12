@@ -14,6 +14,7 @@
 
 #include "mt6878.dtsi"
 #include "tetris-mt6375.dtsi"
+#include "tetris-pmic.dtsi"
 #include "tetris-hl5280-audioswitch.dtsi"
 #include "tetris-aw88261-speaker.dtsi"
 #include "tetris-rt6010-haptic.dtsi"

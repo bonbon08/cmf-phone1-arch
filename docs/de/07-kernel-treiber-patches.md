@@ -285,4 +285,11 @@ und ACM-Seriell, High Speed). Dafür waren zwei Änderungen an Mainline-Code nö
 Bootloader ihn parkt (erzwungene Pulldowns, Suspend und Transceiver), und mtu3 kennt jetzt das
 `mediatek,force-vbus` des Herstellers, weil VBUS nur am Lader MT6375 ankommt, nie am Controller. Der Controller ist Dual-Role und wird
 vom Type-C-Port umgeschaltet; im Host-Modus meldet sich der xHCI-Root-Hub (ein Gerät am
-OTG-Adapter ist noch nicht getestet). Es fehlen noch UFS, PMIC-Regler, Takte und der Display-Pfad.
+OTG-Adapter ist noch nicht getestet). Die PMICs MT6363 und MT6369 hängen am SPMI-Bus:
+`mainline/drivers/mfd/mtk-spmi-pmic.c` liest ihre Chip-ID, stellt ihren Interrupt-Controller
+bereit und legt die Regler-Geräte an (Mainlines `mt6363-regulator`, unser
+`mt6369-regulator`). Dafür war eine Korrektur am SPMI-Controller-Treiber von Mainline nötig
+(`mainline/drivers/spmi/spmi-mtk-pmif.c`): Er richtete seinen Software-Kanal erst ein, nachdem
+er den Bus angelegt hatte, sodass ein fest eingebauter PMIC-Treiber, der sofort probte, seine
+Befehle ins falsche Register schrieb. Mit dem VTP-Regler des MT6369 antwortet der
+Touch-Controller. Es fehlen noch UFS und der Display-Pfad.

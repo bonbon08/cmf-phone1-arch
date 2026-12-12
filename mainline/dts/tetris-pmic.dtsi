@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * CMF Phone 1 (Tetris): the MT6363 (main) and MT6369 (second) PMICs on SPMI, slave IDs 4
+ * and 5 as in the vendor device tree. Only the regulators our devices use are described;
+ * the others are registered without constraints and stay as the bootloader left them.
+ */
+#include <dt-bindings/spmi/spmi.h>
+
+&spmi {
+	status = "okay";
+
+	mt6363: pmic@4 {
+		compatible = "mediatek,mt6363";
+		reg = <0x4 SPMI_USID>;
+		interrupt-controller;
+		#interrupt-cells = <3>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* register offsets in the driver are relative to 0x30 */
+		mt6363_regulators: regulators@30 {
+			compatible = "mediatek,mt6363-regulator";
+			reg = <0x30>;
+		};
+	};
+
+	mt6369: pmic@5 {
+		compatible = "mediatek,mt6369";
+		reg = <0x5 SPMI_USID>;
+		interrupt-controller;
+		#interrupt-cells = <3>;
+
+		regulators {
+			compatible = "mediatek,mt6369-regulator";
+
+			/* touch controller supply (vendor: vdd-supply of focaltech@38) */
+			mt6369_vtp: vtp {
+				regulator-name = "vtp";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+			};
+		};
+	};
+};

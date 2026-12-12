@@ -12,10 +12,10 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..ad45a3247
+index 000000000..d0b9ea998
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,143 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
@@ -32,6 +32,7 @@ index 000000000..ad45a3247
 +
 +#include "mt6878.dtsi"
 +#include "tetris-mt6375.dtsi"
++#include "tetris-pmic.dtsi"
 +#include "tetris-hl5280-audioswitch.dtsi"
 +#include "tetris-aw88261-speaker.dtsi"
 +#include "tetris-rt6010-haptic.dtsi"
@@ -160,10 +161,10 @@ index 000000000..ad45a3247
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..bb53052c5
+index 000000000..f62179a0a
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,526 @@
+@@ -0,0 +1,542 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -464,6 +465,22 @@ index 000000000..bb53052c5
 +			};
 +		};
 +
++		/*
++		 * SPMI bus to the PMICs (MT6363, MT6369, MT6319), laid out as on MT8195. The PMIF
++		 * sits in the always-on VLP domain; the driver only turns these clocks on.
++		 */
++		spmi: spmi@1cc04000 {
++			compatible = "mediatek,mt6878-spmi", "mediatek,mt8195-spmi";
++			reg = <0 0x1cc04000 0 0x900>, <0 0x1cc01000 0 0x100>;
++			reg-names = "pmif", "spmimst";
++			clocks = <&vlpckgen CLK_VLP_PWRAP_ULPOSC_SEL>, <&clk26m>,
++				 <&vlpckgen CLK_VLP_SPMI_M_MST_SEL>;
++			clock-names = "pmif_sys_ck", "pmif_tmr_ck", "spmimst_clk_mux";
++			#address-cells = <2>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
 +		uart0: serial@11001000 {
 +			compatible = "mediatek,mt6577-uart";
 +			reg = <0 0x11001000 0 0x1000>;
@@ -723,7 +740,7 @@ index 000000000..18a1a5a6c
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-ft3519-touch.dtsi b/arch/arm64/boot/dts/mediatek/tetris-ft3519-touch.dtsi
 new file mode 100644
-index 000000000..c58ba48fe
+index 000000000..60a7dd761
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/tetris-ft3519-touch.dtsi
 @@ -0,0 +1,24 @@
@@ -732,8 +749,7 @@ index 000000000..c58ba48fe
 + * CMF Phone 1 (Tetris): FocalTech FT3519 touch controller on I2C2, for
 + * mainline/drivers/input/touchscreen/focaltech-ft3519.c. Values from the vendor device
 + * tree (focaltech@38): interrupt EINT 7 falling, reset GPIO 6 (low active), touch DVDD
-+ * switched by GPIO 69, 1080x2400. The vendor's vdd-supply is a PMIC LDO that mainline has
-+ * no regulator for yet; the bootloader leaves it on.
++ * switched by GPIO 69, 1080x2400. VDD is the MT6369's VTP LDO (tetris-pmic.dtsi).
 + */
 +#include <dt-bindings/gpio/gpio.h>
 +#include <dt-bindings/interrupt-controller/irq.h>
@@ -748,6 +764,7 @@ index 000000000..c58ba48fe
 +		interrupts-extended = <&pio 7 IRQ_TYPE_EDGE_FALLING>;
 +		reset-gpios = <&pio 6 GPIO_ACTIVE_LOW>;
 +		dvdd-gpios = <&pio 69 GPIO_ACTIVE_HIGH>;
++		vdd-supply = <&mt6369_vtp>;
 +		focaltech,display-coords = <0 0 1080 2400>;
 +	};
 +};
@@ -962,6 +979,56 @@ index 000000000..72e9a92f5
 +		};
 +	};
 +};
+diff --git a/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi b/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi
+new file mode 100644
+index 000000000..d47b9930e
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * CMF Phone 1 (Tetris): the MT6363 (main) and MT6369 (second) PMICs on SPMI, slave IDs 4
++ * and 5 as in the vendor device tree. Only the regulators our devices use are described;
++ * the others are registered without constraints and stay as the bootloader left them.
++ */
++#include <dt-bindings/spmi/spmi.h>
++
++&spmi {
++	status = "okay";
++
++	mt6363: pmic@4 {
++		compatible = "mediatek,mt6363";
++		reg = <0x4 SPMI_USID>;
++		interrupt-controller;
++		#interrupt-cells = <3>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		/* register offsets in the driver are relative to 0x30 */
++		mt6363_regulators: regulators@30 {
++			compatible = "mediatek,mt6363-regulator";
++			reg = <0x30>;
++		};
++	};
++
++	mt6369: pmic@5 {
++		compatible = "mediatek,mt6369";
++		reg = <0x5 SPMI_USID>;
++		interrupt-controller;
++		#interrupt-cells = <3>;
++
++		regulators {
++			compatible = "mediatek,mt6369-regulator";
++
++			/* touch controller supply (vendor: vdd-supply of focaltech@38) */
++			mt6369_vtp: vtp {
++				regulator-name = "vtp";
++				regulator-min-microvolt = <3000000>;
++				regulator-max-microvolt = <3000000>;
++			};
++		};
++	};
++};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-rt6010-haptic.dtsi b/arch/arm64/boot/dts/mediatek/tetris-rt6010-haptic.dtsi
 new file mode 100644
 index 000000000..369e5c96b
@@ -987,10 +1054,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..b0a3e689e
+index 000000000..c0750f7f7
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,57 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -1043,3 +1110,8 @@ index 000000000..b0a3e689e
 +CONFIG_SOFT_WATCHDOG=y
 +CONFIG_WATCHDOG_SYSFS=y
 +CONFIG_COMMON_CLK_MT6878=y
++# MT6363/MT6369 PMICs on SPMI (regulators for touch, UFS, ...)
++CONFIG_SPMI_MTK_PMIF=y
++CONFIG_MFD_MTK_SPMI_PMIC=y
++CONFIG_REGULATOR_MT6363=y
++CONFIG_REGULATOR_MT6369=y

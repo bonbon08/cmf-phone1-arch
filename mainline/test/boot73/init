@@ -127,6 +127,9 @@ dump devlinks sh -c 'for l in /sys/class/devlink/*; do s=$(cat $l/status); [ "$s
 # MT6878 clock drivers: the tree with rates, to compare with out/clk-vendor-summary.txt
 dump clk sh -c 'dmesg | grep -i -E "clk-mt6878|clock-controller" | tail -20; cat /sys/kernel/debug/clk/clk_summary'
 dump clk-orphans cat /sys/kernel/debug/clk/clk_orphan_summary
+# MT6363/MT6369 on SPMI: the PMICs and their regulators (compare with the vendor's /sys/class/regulator)
+dump pmic sh -c 'ls /sys/bus/spmi/devices; dmesg | grep -i -E "spmi|pmic|mt636|regulator" | tail -20'
+dump regulators sh -c 'for r in /sys/class/regulator/regulator.*; do echo "$(cat $r/name) $(cat $r/state 2>/dev/null) $(cat $r/microvolts 2>/dev/null) users=$(cat $r/num_users)"; done'
 dump dmesg-errors sh -c 'dmesg | grep -i -E "error|fail|unable|cannot" | tail -40'
 
 # something on the screen, if the framebuffer is the one shown

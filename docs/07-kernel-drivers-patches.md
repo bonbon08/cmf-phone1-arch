@@ -274,4 +274,11 @@ device (NCM network and ACM serial, high speed). Two changes to mainline code ma
 bootloader parks it in (forced pulldowns, suspend and transceiver), and mtu3 learnt the
 vendor's `mediatek,force-vbus`, because VBUS only reaches the MT6375 charger, never the
 controller. The controller is dual-role, switched by the Type-C port; host mode brings up
-the xHCI root hub (a device on an OTG adapter is not tested yet). UFS, PMIC regulators, clocks and the display path are still missing.
+the xHCI root hub (a device on an OTG adapter is not tested yet). The MT6363 and MT6369
+PMICs sit on SPMI: `mainline/drivers/mfd/mtk-spmi-pmic.c` reads their chip ID, provides
+their interrupt controller and creates the regulator devices (mainline's `mt6363-regulator`,
+our `mt6369-regulator`). That needed a fix to mainline's SPMI controller driver
+(`mainline/drivers/spmi/spmi-mtk-pmif.c`): it set up its software channel only after adding
+the bus, so a built-in PMIC driver that probed right away wrote its commands to the wrong
+register. With the MT6369's VTP regulator the touch controller answers. UFS and the display
+path are still missing.

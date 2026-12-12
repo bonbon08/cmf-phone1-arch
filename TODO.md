@@ -132,7 +132,9 @@ by `initramfs/init` right before the vendor module it replaces.
     (`out/boot73-console-<n>.txt`, also after a hang if the RAM survives); softdog panics on
     a hang before the init.
   Still open from 4 Dec:
-  1. touch: no answer (its vdd is a PMIC LDO); needs the MT6363/MT6369 regulators (SPMI)
+  1. **Touch works since 12 Dec (run 87)**: `chip id 0x54`, `touch ready, 1080x2400`, input
+     devices `fts_ts` and `fts_ts gestures`; its VDD is the MT6369 VTP LDO (see 3.). Not yet
+     tried: real touches (needs someone at the phone), the double-tap gesture.
   2. **MT6878 clock drivers: written 11 Dec, merged 12 Dec**:
      `mainline/drivers/clk/mediatek/clk-mt6878-{apmixedsys,topckgen,vlpckgen,peri}.c` and
      `mainline/include/dt-bindings/clock/mediatek,mt6878-clk.h`, generated from the vendor
@@ -165,8 +167,30 @@ by `initramfs/init` right before the vendor module it replaces.
      commit). Debug builds: `EXTRA_CONFIG=mainline/test/boot73/kasan.config` for
      build-boot73.sh (software tag KASAN, shim 52 MB, boots). The test init waits only 2
      min for `/tmp/done` now, so an unattended run with USB connected ends by itself.
-  3. PMIC regulators (MT6363/MT6369 on SPMI: mainline has mt6363 bits, check), UFS with its
-     PHY and clocks (storage for the rootfs)
+  3. **PMIC regulators: 12 Dec, runs 83-87** (branch `driver/mt6878-pmic`). SPMI controller
+     `mediatek,mt6878-spmi` with the `mt8195-spmi` fallback (same registers as the vendor's
+     MT6878 table); new `mainline/drivers/mfd/mtk-spmi-pmic.c` (MT6363/MT6369 core: chip ID,
+     interrupt controller with the vendor's IRQ tables, child devices) and
+     `mainline/drivers/regulator/mt6369-regulator.c` (2 bucks, 15 LDOs); mainline's
+     `mt6363-regulator` under `regulators@30`; bindings `mfd/mediatek,mt6363.yaml` and
+     `regulator/mediatek,mt6369-regulator.yaml` (`dt_binding_check` clean except the
+     maintainer field, which wants a real address as all our bindings do). Runs 83-86 timed
+     out on every SPMI read: a **bug in mainline's spmi-mtk-pmif**, `mtk_spmi_probe()` sets
+     up the SWINF channel only after `spmi_controller_add()`, so a built-in PMIC driver
+     probing right away sent its command into `PMIF_INIT_DONE` (channel index 0). Found by
+     reading through MMIO from the init (SWCID 0x63, 0x69, 0x15 for SID 4, 5, 6); fixed in
+     `mainline/drivers/spmi/spmi-mtk-pmif.c`, to send upstream (needs the `Fixes:` commit).
+     Run 87: all 52 regulators (35 MT6363, 17 MT6369) read; the MT6369 matches the vendor's
+     (`out/regulators-vendor.txt`) except the ones the vendor turns on at runtime (vfp,
+     vcn33-1); the MT6363 LDOs read with their calibration offset (vio18 1.82 V for 1.8 V),
+     the bucks differ by DVFS. Open: **VEMC reads 1.2 V, the vendor says 3.0 V** (check the
+     mainline VEMC voltage selection before UFS uses it); no PMIC interrupts yet (the
+     MT6878's RCS interrupt through the SPMI controller is not wired, so OC protection is
+     off); only VTP has constraints, the rest stays as the bootloader left it.
+  4. UFS with its PHY and clocks (storage for the rootfs); supplies VEMC, VUFS12, VUFS18.
+  5. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
+     the pin controller's `reg-names` order against the mainline binding, the FT3519 and
+     watchdog nodes, and the AW88261's missing `dvdd-supply`.
 - **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`
   plus HBM patch 0003; a mainline DRM panel driver is a candidate once there is a display path.
 - Blocked (need blobs or a whole subsystem): GPU, display path, modem, Wi-Fi/BT, GNSS, camera,

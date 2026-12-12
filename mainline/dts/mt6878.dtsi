@@ -298,6 +298,22 @@
 			};
 		};
 
+		/*
+		 * SPMI bus to the PMICs (MT6363, MT6369, MT6319), laid out as on MT8195. The PMIF
+		 * sits in the always-on VLP domain; the driver only turns these clocks on.
+		 */
+		spmi: spmi@1cc04000 {
+			compatible = "mediatek,mt6878-spmi", "mediatek,mt8195-spmi";
+			reg = <0 0x1cc04000 0 0x900>, <0 0x1cc01000 0 0x100>;
+			reg-names = "pmif", "spmimst";
+			clocks = <&vlpckgen CLK_VLP_PWRAP_ULPOSC_SEL>, <&clk26m>,
+				 <&vlpckgen CLK_VLP_SPMI_M_MST_SEL>;
+			clock-names = "pmif_sys_ck", "pmif_tmr_ck", "spmimst_clk_mux";
+			#address-cells = <2>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		uart0: serial@11001000 {
 			compatible = "mediatek,mt6577-uart";
 			reg = <0 0x11001000 0 0x1000>;
