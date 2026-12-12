@@ -124,6 +124,9 @@ dump fb sh -c 'ls /dev/fb* /dev/dri 2>&1; cat /proc/fb'
 dump deferred cat /sys/kernel/debug/devices_deferred
 dump i2c5-links sh -c 'for l in /sys/devices/platform/soc/11280000.i2c/supplier:*; do echo "$(basename $l): $(cat $l/status 2>/dev/null)"; done'
 dump devlinks sh -c 'for l in /sys/class/devlink/*; do s=$(cat $l/status); [ "$s" = active ] || echo "$(basename $l): $s"; done' 
+# MT6878 clock drivers: the tree with rates, to compare with out/clk-vendor-summary.txt
+dump clk sh -c 'dmesg | grep -i -E "clk-mt6878|clock-controller" | tail -20; cat /sys/kernel/debug/clk/clk_summary'
+dump clk-orphans cat /sys/kernel/debug/clk/clk_orphan_summary
 dump dmesg-errors sh -c 'dmesg | grep -i -E "error|fail|unable|cannot" | tail -40'
 
 # something on the screen, if the framebuffer is the one shown

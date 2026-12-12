@@ -21,6 +21,11 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/power/supply/mt6375-charger.c \
          drivers/power/supply/mt6375-gauge.c \
          drivers/iio/adc/mt6375-adc.c \
+         drivers/clk/mediatek/clk-mt6878-apmixedsys.c \
+         drivers/clk/mediatek/clk-mt6878-topckgen.c \
+         drivers/clk/mediatek/clk-mt6878-vlpckgen.c \
+         drivers/clk/mediatek/clk-mt6878-peri.c \
+         include/dt-bindings/clock/mediatek,mt6878-clk.h \
          include/dt-bindings/iio/adc/mediatek,mt6375-adc.h \
          Documentation/devicetree/bindings/input/richtek,rt6010-haptic.yaml \
          Documentation/devicetree/bindings/leds/ti,lm3644.yaml \
@@ -161,6 +166,19 @@ kconfig("drivers/iio/adc", "MEDIATEK_MT6370_ADC", "MEDIATEK_MT6375_ADC", '''\
 make("drivers/iio/adc", "obj-$(CONFIG_MEDIATEK_MT6370_ADC) += mt6370-adc.o",
      "obj-$(CONFIG_MEDIATEK_MT6375_ADC) += mt6375-adc.o")
 
+# MT6878 clock drivers (generated from the vendor driver by mainline/tools/gen-mt6878-clk.py)
+kconfig("drivers/clk/mediatek", "COMMON_CLK_MT7622", "COMMON_CLK_MT6878",
+        '\ttristate "Clock driver for MediaTek MT6878"\n'
+        "\tdepends on ARM64 || COMPILE_TEST\n"
+        "\tselect COMMON_CLK_MEDIATEK\n"
+        "\tdefault ARCH_MEDIATEK\n"
+        "\thelp\n"
+        "\t  This driver supports MediaTek MT6878 basic clocks: PLLs, the top and\n"
+        "\t  VLP clock generators, and the infra, peri, I2C and UFS clock gates.\n")
+make("drivers/clk/mediatek", "obj-$(CONFIG_COMMON_CLK_MT6797_VENCSYS) += clk-mt6797-venc.o",
+     "obj-$(CONFIG_COMMON_CLK_MT6878) += clk-mt6878-apmixedsys.o clk-mt6878-topckgen.o \\\n"
+     "\t\t\t\t   clk-mt6878-vlpckgen.o clk-mt6878-peri.o")
+
 insert("arch/arm64/boot/dts/mediatek/Makefile",
        "dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb\n",
        "dtb-$(CONFIG_ARCH_MEDIATEK) += mt6878-nothing-tetris.dtb\n", after=True)
@@ -192,8 +210,10 @@ insert("drivers/usb/mtu3/mtu3_core.c",
        "\t}\n")
 insert("drivers/usb/mtu3/mtu3_core.c",
        "\tmtu->is_active = 0;\n\tmtu3_dev_power_down(mtu);\n",
-       "\tif (mtu->ssusb->force_vbus)\n"
-       "\t\tmtu3_clrbits(mtu->mac_base, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);\n")
+       "\tif (mtu->ssusb->force_vbus) {\t/* back to the port's own signals */\n"
+       "\t\tmtu3_clrbits(mtu->mac_base, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);\n"
+       "\t\tmtu3_setbits(mtu->ippc_base, SSUSB_U2_CTRL(0), SSUSB_U2_PORT_OTG_SEL);\n"
+       "\t}\n")
 insert("Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml", "  mediatek,u3p-dis-msk:\n",
        "  mediatek,force-vbus:\n"
        "    $ref: /schemas/types.yaml#/definitions/flag\n"
