@@ -270,6 +270,10 @@ def gates(src, decl, macros):
     return out
 
 
+# gates whose registers need the parent running (reading them with it off is an external abort)
+PARENT_ENABLE = {"GATE_IM_C_S", "GATE_IMP_E_S", "GATE_IMP_ES_S", "GATE_IMP_W_S"}
+
+
 def gate_block(src, decl, macros, prefix):
     """regs structs, GATE_ macros and the table of one gate block"""
     rows = gates(src, decl, macros)
@@ -283,6 +287,13 @@ def gate_block(src, decl, macros, prefix):
                 "};", ""]
     for mac in used_macros:
         regs, ops = macros[mac]
+        if mac == "GATE_IM_C_S":
+            out.append("/* The I2C wrapper registers only answer while top_i2c_sel runs. */")
+        if mac in PARENT_ENABLE:
+            out += ["#define %s(_id, _name, _parent, _shift)\t\\" % mac,
+                    "\tGATE_MTK_FLAGS(_id, _name, _parent, &%s, _shift,\t\\" % regs,
+                    "\t\t       &%s, CLK_OPS_PARENT_ENABLE)" % ops, ""]
+            continue
         out += ["#define %s(_id, _name, _parent, _shift)\t\\" % mac,
                 "\tGATE_MTK(_id, _name, _parent, &%s, _shift, &%s)" % (regs, ops), ""]
     tname = decl.split()[-1]

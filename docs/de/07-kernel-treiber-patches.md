@@ -272,9 +272,9 @@ echter Hardware getestet**. Schritte und Stand stehen in [mainline/README.md](..
 (RT6010, FT3519, LM3644, MT6375-Kern, Type-C, Lader, ADC und Gauge) mit Kconfig- und
 Makefile-Einträgen, ihre Bindings, die MT6878-SoC-dtsi (`mainline/dts/mt6878.dtsi`), den
 Device-Tree des Telefons `mt6878-nothing-tetris.dts` und das Config-Fragment `tetris.config`.
-Mainline 7.3 hat den Pin-Controller und I2C des MT6878 schon; einen Clock-Treiber gibt es nicht,
-deshalb nutzt der Device-Tree feste Takte mit den Raten des Bootloaders, und die Kommandozeile
-enthält `clk_ignore_unused`. Speichergröße und reservierte Bereiche trägt der Bootloader ein.
+Mainline 7.3 hat den Pin-Controller und I2C des MT6878 schon, aber keinen Clock-Treiber: unserer
+liegt in `mainline/drivers/clk/mediatek/` (aus dem Vendor-Treiber erzeugt), und I2C, UART und USB
+beziehen ihre Takte daraus. Die Kommandozeile enthält weiter `clk_ignore_unused`. Speichergröße und reservierte Bereiche trägt der Bootloader ein.
 Bauanleitung: [mainline/README.md](../../mainline/README.md). Der Kernel bootet auf dem Telefon bis in
 ein Test-Initramfs (über einen Boot-Shim, siehe mainline/README.md); die MT6375-Treiber, die
 Vibration und die Blitz-LED laufen darauf, simpledrm zeigt die Konsole auf dem Framebuffer des

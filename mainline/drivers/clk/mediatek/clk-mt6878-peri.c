@@ -153,8 +153,10 @@ static const struct mtk_gate_regs im_c_s_cg_regs = {
 	.sta_ofs = 0xe00,
 };
 
+/* The I2C wrapper registers only answer while top_i2c_sel runs. */
 #define GATE_IM_C_S(_id, _name, _parent, _shift)	\
-	GATE_MTK(_id, _name, _parent, &im_c_s_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
+	GATE_MTK_FLAGS(_id, _name, _parent, &im_c_s_cg_regs, _shift,	\
+		       &mtk_clk_gate_ops_setclr, CLK_OPS_PARENT_ENABLE)
 
 static const struct mtk_gate im_c_s_clks[] = {
 	GATE_IM_C_S(CLK_IM_C_S_I3C5_W1S, "im_c_s_i3c5_w1s", "top_i2c_ck", 0),
@@ -173,7 +175,8 @@ static const struct mtk_gate_regs imp_e_s_cg_regs = {
 };
 
 #define GATE_IMP_E_S(_id, _name, _parent, _shift)	\
-	GATE_MTK(_id, _name, _parent, &imp_e_s_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
+	GATE_MTK_FLAGS(_id, _name, _parent, &imp_e_s_cg_regs, _shift,	\
+		       &mtk_clk_gate_ops_setclr, CLK_OPS_PARENT_ENABLE)
 
 static const struct mtk_gate imp_e_s_clks[] = {
 	GATE_IMP_E_S(CLK_IMP_E_S_I3C0_W1S, "imp_e_s_i3c0_w1s", "top_i2c_ck", 0),
@@ -196,7 +199,8 @@ static const struct mtk_gate_regs imp_es_s_cg_regs = {
 };
 
 #define GATE_IMP_ES_S(_id, _name, _parent, _shift)	\
-	GATE_MTK(_id, _name, _parent, &imp_es_s_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
+	GATE_MTK_FLAGS(_id, _name, _parent, &imp_es_s_cg_regs, _shift,	\
+		       &mtk_clk_gate_ops_setclr, CLK_OPS_PARENT_ENABLE)
 
 static const struct mtk_gate imp_es_s_clks[] = {
 	GATE_IMP_ES_S(CLK_IMP_ES_S_I3C10_W1S, "imp_es_s_i3c10_w1s", "top_i2c_ck", 0),
@@ -217,7 +221,8 @@ static const struct mtk_gate_regs imp_w_s_cg_regs = {
 };
 
 #define GATE_IMP_W_S(_id, _name, _parent, _shift)	\
-	GATE_MTK(_id, _name, _parent, &imp_w_s_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
+	GATE_MTK_FLAGS(_id, _name, _parent, &imp_w_s_cg_regs, _shift,	\
+		       &mtk_clk_gate_ops_setclr, CLK_OPS_PARENT_ENABLE)
 
 static const struct mtk_gate imp_w_s_clks[] = {
 	GATE_IMP_W_S(CLK_IMP_W_S_I3C3_W1S, "imp_w_s_i3c3_w1s", "top_i2c_ck", 0),
