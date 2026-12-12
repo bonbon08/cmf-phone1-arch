@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/mediatek,mt6363.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6363 and MT6369 SPMI PMICs
+
+maintainers:
+  - CMF Phone 1 (Tetris) port
+
+description:
+  The MT6363 and MT6369 are PMICs on the SPMI bus. Their functions (regulators
+  and others) are child nodes; the PMIC is an interrupt controller for them.
+
+properties:
+  compatible:
+    enum:
+      - mediatek,mt6363
+      - mediatek,mt6369
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description: The PMIC's interrupt through the SPMI controller.
+
+  interrupt-controller: true
+
+  "#interrupt-cells":
+    const: 3
+    description:
+      The SPMI slave ID of the PMIC, the PMIC interrupt number and the trigger
+      type.
+
+  "#address-cells":
+    const: 1
+
+  "#size-cells":
+    const: 0
+
+patternProperties:
+  "^regulators(@[0-9a-f]+)?$":
+    type: object
+    description: The PMIC's regulators.
+    properties:
+      compatible:
+        enum:
+          - mediatek,mt6363-regulator
+          - mediatek,mt6369-regulator
+    required:
+      - compatible
+    additionalProperties: true
+
+required:
+  - compatible
+  - reg
+  - interrupt-controller
+  - "#interrupt-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/spmi/spmi.h>
+
+    spmi {
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        pmic@5 {
+            compatible = "mediatek,mt6369";
+            reg = <0x5 SPMI_USID>;
+            interrupt-controller;
+            #interrupt-cells = <3>;
+
+            regulators {
+                compatible = "mediatek,mt6369-regulator";
+
+                vtp {
+                    regulator-min-microvolt = <3000000>;
+                    regulator-max-microvolt = <3000000>;
+                };
+            };
+        };
+    };

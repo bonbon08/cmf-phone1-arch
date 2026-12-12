@@ -26,10 +26,16 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/clk/mediatek/clk-mt6878-vlpckgen.c \
          drivers/clk/mediatek/clk-mt6878-peri.c \
          drivers/pinctrl/mediatek/pinctrl-mtk-mt6878.h \
+         drivers/spmi/spmi-mtk-pmif.c \
+         drivers/mfd/mtk-spmi-pmic.c \
+         drivers/regulator/mt6369-regulator.c \
+         include/linux/regulator/mt6369-regulator.h \
          include/dt-bindings/clock/mediatek,mt6878-clk.h \
          include/dt-bindings/iio/adc/mediatek,mt6375-adc.h \
          Documentation/devicetree/bindings/input/richtek,rt6010-haptic.yaml \
          Documentation/devicetree/bindings/leds/ti,lm3644.yaml \
+         Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml \
+         Documentation/devicetree/bindings/regulator/mediatek,mt6369-regulator.yaml \
          Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml; do
     install -Dm644 "$M/$f" "$T/$f"
 done
@@ -180,6 +186,30 @@ make("drivers/clk/mediatek", "obj-$(CONFIG_COMMON_CLK_MT6797_VENCSYS) += clk-mt6
      "obj-$(CONFIG_COMMON_CLK_MT6878) += clk-mt6878-apmixedsys.o clk-mt6878-topckgen.o \\\n"
      "\t\t\t\t   clk-mt6878-vlpckgen.o clk-mt6878-peri.o")
 
+# MT6363/MT6369 SPMI PMICs: the core (interrupts, function devices) and the MT6369 regulators
+kconfig("drivers/mfd", "MFD_MT6397", "MFD_MTK_SPMI_PMIC", '''\
+	tristate "MediaTek MT6363/MT6369 SPMI PMICs"
+	depends on SPMI
+	depends on OF
+	select REGMAP_SPMI
+	select IRQ_DOMAIN
+	help
+	  Core driver for the MediaTek MT6363 and MT6369 PMICs on the SPMI bus:
+	  it provides the PMIC's interrupt controller and creates the function
+	  devices such as the regulators from the device tree.
+''')
+make("drivers/mfd", "obj-$(CONFIG_MFD_MT6370)\t+= mt6370.o",
+     "obj-$(CONFIG_MFD_MTK_SPMI_PMIC)\t+= mtk-spmi-pmic.o")
+kconfig("drivers/regulator", "REGULATOR_MT6370", "REGULATOR_MT6369", '''\
+	tristate "MediaTek MT6369 PMIC regulators"
+	depends on MFD_MTK_SPMI_PMIC
+	help
+	  Say y here to support the 2 buck and 15 LDO regulators of the
+	  MediaTek MT6369 SPMI PMIC.
+''')
+make("drivers/regulator", "obj-$(CONFIG_REGULATOR_MT6363) += mt6363-regulator.o",
+     "obj-$(CONFIG_REGULATOR_MT6369) += mt6369-regulator.o")
+
 insert("arch/arm64/boot/dts/mediatek/Makefile",
        "dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb\n",
        "dtb-$(CONFIG_ARCH_MEDIATEK) += mt6878-nothing-tetris.dtb\n", after=True)
@@ -189,6 +219,8 @@ insert("Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml",
        "          - mediatek,mt8173-mtu3\n", "          - mediatek,mt6878-mtu3\n")
 insert("Documentation/devicetree/bindings/usb/mediatek,mtk-xhci.yaml",
        "          - mediatek,mt7622-xhci\n", "          - mediatek,mt6878-xhci\n")
+insert("Documentation/devicetree/bindings/spmi/mtk,spmi-mtk-pmif.yaml",
+       "              - mediatek,mt8186-spmi\n", "              - mediatek,mt6878-spmi\n")
 insert("Documentation/devicetree/bindings/phy/mediatek,xsphy.yaml",
        "          - mediatek,mt7988-xsphy\n", "          - mediatek,mt6878-xsphy\n")
 
