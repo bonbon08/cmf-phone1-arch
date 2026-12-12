@@ -151,11 +151,12 @@ sync
 dump tcpm sh -c 'cat /sys/kernel/debug/usb/tcpm-*/log 2>&1 | tail -80'
 dump usb sh -c 'for u in /sys/class/udc/*; do echo "$(basename $u): $(cat $u/state) speed $(cat $u/current_speed)"; done; dmesg | grep -i -E "mtu3|xsphy|ssusb|udc|gadget" | tail -20'
 if [ -n "$USB" ] && grep -q configured /sys/class/udc/*/state; then
-    # stay for the PC (telnet 172.16.42.1): until /tmp/done exists, at most 30 min
+    # stay for the PC (telnet 172.16.42.1): until /tmp/done exists, at most 2 min (run-test.sh
+    # does not touch it, so an unattended run goes on by itself)
     log "usb: $(cat /sys/class/udc/*/state), waiting for /tmp/done"
     save_log
     i=0
-    while [ ! -e /tmp/done ] && [ $i -lt 1800 ]; do sleep 1; i=$((i + 1)); done
+    while [ ! -e /tmp/done ] && [ $i -lt 120 ]; do sleep 1; i=$((i + 1)); done
     save_log
 else
     log "log saved ($n bytes), fastboot in 20 s"

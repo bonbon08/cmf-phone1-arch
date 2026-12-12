@@ -107,7 +107,7 @@ by `initramfs/init` right before the vendor module it replaces.
       Tested by writing `/sys/class/usb_role/*/role`: device → host (root hub) → device
       (configured again after 1 s). Correction (11 Dec, runs 49-53): since run 49 the
       xHCI probe at boot timed out (-110) because the device side already owned the port
-      (the root hub in the role test came from run 48). Fixed on `driver/mt6878-clk`:
+      (the root hub in the role test came from run 48). Fixed (merged 12 Dec with the clocks):
       default role host (no `role-switch-default-mode`), `mtu3_stop` sets OTG_SEL again;
       run 53: xHCI probes at boot. Not tested: a real device on the port (needs the owner
       with an OTG adapter: TCPM should then go source, enable the MT6375 OTG boost through
@@ -133,7 +133,7 @@ by `initramfs/init` right before the vendor module it replaces.
     a hang before the init.
   Still open from 4 Dec:
   1. touch: no answer (its vdd is a PMIC LDO); needs the MT6363/MT6369 regulators (SPMI)
-  2. **MT6878 clock drivers: written 11 Dec, branch `driver/mt6878-clk` (not merged)**:
+  2. **MT6878 clock drivers: written 11 Dec, merged 12 Dec**:
      `mainline/drivers/clk/mediatek/clk-mt6878-{apmixedsys,topckgen,vlpckgen,peri}.c` and
      `mainline/include/dt-bindings/clock/mediatek,mt6878-clk.h`, generated from the vendor
      driver by `mainline/tools/gen-mt6878-clk.py` (403 clocks: 10 PLLs, topckgen, VLP,
@@ -144,14 +144,18 @@ by `initramfs/init` right before the vendor module it replaces.
      at offset 0). Open: dt-schema binding files for the new compatibles, CLK_IS_CRITICAL
      for bus clocks before dropping `clk_ignore_unused`, then the consumers (I2C, UART, USB,
      SPI) on real clocks instead of the fixed ones.
-     **Blocker since run 50: the test kernel oopses** in `rcu_free_sheaf` (`barn =
-     s->per_node[sheaf->node]` with `sheaf->node` overwritten by stale RAM from the vendor
-     boot, a tagged Android pointer `0xb4…`), at 2-16 s. Layout dependent: runs 54-56 with
-     fewer or no clock nodes crash too (the kernel image changed), run 52 (`slub_debug`)
-     and 57 (`memtest=4`) did not; `init_on_alloc=1` and `memtest=1` did not help. memtest
-     found no foreign writes during its window. Next: KASAN (`SW_TAGS`, check the shim's
-     image size limit), or upstream slab sheaf fixes after v7.3, or `slab_nomerge`/disabling
-     the kfree_rcu sheaves to see whether the sheaf code itself is involved.
+     The `rcu_free_sheaf` oops of runs 50-63 is fixed (12 Dec): a bug in mainline 7.3's
+     `pinctrl-mtk-mt6878.h`, whose EINT table leaves out GPIO117-195 (137 entries for
+     `ap_num` 216). `mtk_eint_do_init` read past the table and wrote u16 pin numbers at
+     garbage indices behind `pin_list[inst]` on the heap; in the crashing runs that was
+     193 (0x00c1) into a slab sheaf's `->cache`, so the crash depended on the image layout.
+     Found with KASAN (run 74: `Write of size 2` in `mtk_eint_do_init`). Fix in
+     `mainline/drivers/pinctrl/mediatek/pinctrl-mtk-mt6878.h` (the missing pins as
+     `EINT_INVALID_BASE`, as pinctrl-mt6858 does): runs 75-77 (KASAN) and 78-80 clean,
+     the MT6375 interrupt on EINT 15 still counts. To send upstream (needs the `Fixes:`
+     commit). Debug builds: `EXTRA_CONFIG=mainline/test/boot73/kasan.config` for
+     build-boot73.sh (software tag KASAN, shim 52 MB, boots). The test init waits only 2
+     min for `/tmp/done` now, so an unattended run with USB connected ends by itself.
   3. PMIC regulators (MT6363/MT6369 on SPMI: mainline has mt6363 bits, check), UFS with its
      PHY and clocks (storage for the rootfs)
 - **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`
