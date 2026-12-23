@@ -12,10 +12,10 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..2df37972a
+index 000000000..9bae02e26
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,239 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
@@ -89,6 +89,20 @@ index 000000000..2df37972a
 +		};
 +
 +		/*
++		 * Shared memory of the GPU's firmware. The bootloader allocates it; the boot
++		 * shim puts the real address here and into the log area behind it.
++		 */
++		gpueb_shared: gpueb@7fe70000 {
++			reg = <0 0x7fe70000 0 0x4000>;
++			no-map;
++		};
++
++		gpueb-log@7fe74000 {
++			reg = <0 0x7fe74000 0 0x17c000>;
++			no-map;
++		};
++
++		/*
 +		 * Copy of the chip's efuse data. Reading the efuses themselves hangs the bus
 +		 * (firmware only), the bootloader hands the data over in its own device tree;
 +		 * the boot shim puts it into the last page of the framebuffer's reservation,
@@ -150,6 +164,18 @@ index 000000000..2df37972a
 +		device_type = "memory";
 +		reg = <0 0x40000000 0 0x40000000>;
 +	};
++};
++
++&gpu {
++	status = "okay";
++};
++
++&gpueb_mbox {
++	status = "okay";
++};
++
++&gpufreq {
++	status = "okay";
 +};
 +
 +&lvts {
@@ -761,10 +787,10 @@ index 000000000..8172e80de
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..d3c0923c5
+index 000000000..43f51067b
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,618 @@
+@@ -0,0 +1,667 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -1137,6 +1163,55 @@ index 000000000..d3c0923c5
 +			compatible = "mediatek,mt6878-lvts";
 +			reg = <0 0x10315000 0 0x1000>, <0 0x10316000 0 0x1000>;
 +			#thermal-sensor-cells = <1>;
++			status = "disabled";
++		};
++
++		/* Mali-G615 MC2 (r1p3) */
++		gpu: gpu@13000000 {
++			compatible = "mediatek,mt6878-mali", "arm,mali-valhall-csf";
++			reg = <0 0x13000000 0 0x480000>;
++			interrupts = <GIC_SPI 271 IRQ_TYPE_LEVEL_HIGH 0>,
++				     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH 0>,
++				     <GIC_SPI 269 IRQ_TYPE_LEVEL_HIGH 0>;
++			interrupt-names = "job", "mmu", "gpu";
++			clocks = <&gpufreq 0>;
++			clock-names = "core";
++			nvmem-cells = <&gpu_shader_present>;
++			nvmem-cell-names = "shader-present";
++			power-domains = <&gpufreq>;
++			#cooling-cells = <2>;
++			status = "disabled";
++		};
++
++		/*
++		 * The GPUEB, a controller with its own firmware (started by the bootloader),
++		 * switches the GPU's power, clocks and voltages on request.
++		 */
++		gpufreq: power-controller@13c3fd1c {
++			compatible = "mediatek,mt6878-gpufreq";
++			reg = <0 0x13c3fd1c 0 0x64>, <0 0x13f90000 0 0x2000>;
++			reg-names = "gpr", "rpc";
++			clocks = <&clk26m>;
++			clock-names = "eb";
++			mboxes = <&gpueb_mbox 1>, <&gpueb_mbox 2>;
++			mbox-names = "gpufreq", "sleep";
++			memory-region = <&gpueb_shared>;
++			#clock-cells = <1>;
++			#nvmem-cell-cells = <0>;
++			#power-domain-cells = <0>;
++			status = "disabled";
++
++			gpu_shader_present: shader-present {
++			};
++		};
++
++		gpueb_mbox: mailbox@13c3fd80 {
++			compatible = "mediatek,mt6878-gpueb-mbox";
++			reg = <0 0x13c3fd80 0 0x280>, <0 0x13c62000 0 0x7c>;
++			reg-names = "data", "ctl";
++			interrupts = <GIC_SPI 273 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&clk26m>;
++			#mbox-cells = <1>;
 +			status = "disabled";
 +		};
 +
@@ -1764,10 +1839,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..76779684e
+index 000000000..4cf4e2048
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,78 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -1842,3 +1917,7 @@ index 000000000..76779684e
 +CONFIG_MTK_MT6878_THERMAL=y
 +CONFIG_KEYBOARD_GPIO=y
 +CONFIG_KEYBOARD_MTK_PMIC=y
++# GPU: its firmware's mailbox and power controller; panthor is a module (needs its firmware)
++CONFIG_MTK_GPUEB_MBOX=y
++CONFIG_MTK_MFG_PM_DOMAIN=y
++CONFIG_DRM_PANTHOR=m

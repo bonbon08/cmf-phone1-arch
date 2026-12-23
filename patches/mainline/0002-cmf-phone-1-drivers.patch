@@ -4166,6 +4166,42 @@ index 000000000..f212ce267
 +
 +MODULE_DESCRIPTION("LM3644 dual flash LED driver (CMF Phone 1)");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/mailbox/mtk-gpueb-mailbox.c b/drivers/mailbox/mtk-gpueb-mailbox.c
+index f6d2beccd..b043e63c8 100644
+--- a/drivers/mailbox/mtk-gpueb-mailbox.c
++++ b/drivers/mailbox/mtk-gpueb-mailbox.c
+@@ -281,6 +281,23 @@ static int mtk_gpueb_mbox_probe(struct platform_device *pdev)
+ 	return devm_mbox_controller_register(ebm->dev, &ebm->mbox);
+ }
+ 
++static const struct mtk_gpueb_mbox_variant mtk_gpueb_mbox_mt6878 = {
++	.num_channels = 11,
++	.channels = {
++		{ "fast-dvfs-event",  0, 0x0000, 16, 0x00d8, 16 },
++		{ "gpufreq",          1, 0x0010, 32, 0x00e8, 32 },
++		{ "sleep",            2, 0x0030, 12, 0x0108,  4 },
++		{ "timer",            3, 0x003c, 24, 0x010c,  4 },
++		{ "fhctl",            4, 0x0054, 36, 0x0110,  4 },
++		{ "ccf",              5, 0x0078, 16, 0x0114, 16 },
++		{ "gpumpu",           6, 0x0088, 24, 0x0124,  4 },
++		{ "fast-dvfs",        7, 0x00a0, 24, 0x0128, 24 },
++		{ "ipir-c-met",       8, 0x00b8,  4, 0x0140, 16 },
++		{ "ipis-c-met",       9, 0x00bc, 16, 0x0150,  4 },
++		{ "brisket",         10, 0x00cc, 12, 0x0154, 12 },
++	},
++};
++
+ static const struct mtk_gpueb_mbox_variant mtk_gpueb_mbox_mt8196 = {
+ 	.num_channels = 12,
+ 	.channels = {
+@@ -300,6 +317,7 @@ static const struct mtk_gpueb_mbox_variant mtk_gpueb_mbox_mt8196 = {
+ };
+ 
+ static const struct of_device_id mtk_gpueb_mbox_of_ids[] = {
++	{ .compatible = "mediatek,mt6878-gpueb-mbox", .data = &mtk_gpueb_mbox_mt6878 },
+ 	{ .compatible = "mediatek,mt8196-gpueb-mbox", .data = &mtk_gpueb_mbox_mt8196 },
+ 	{ /* Sentinel */ }
+ };
 diff --git a/drivers/mfd/Kconfig b/drivers/mfd/Kconfig
 index e4fd45724..a80ae1dc0 100644
 --- a/drivers/mfd/Kconfig
@@ -4973,6 +5009,155 @@ index a251af00e..e7f1888b2 100644
  	MTK_EINT_PIN(196, 3, 0, 0),
  	MTK_EINT_PIN(197, 3, 1, 0),
  	MTK_EINT_PIN(198, 3, 2, 0),
+diff --git a/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c b/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
+index 1417ffc22..593d2ff9d 100644
+--- a/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
++++ b/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
+@@ -125,10 +125,17 @@
+ #define GF_REG_LIMIT_TABLE		0x1d54
+ #define GF_REG_GPM3_TABLE		0x223C
+ 
++/* the MT6878's status has fewer fields before these */
++#define GF_REG_MT6878_SHADER_PRESENT	0x00D0
++#define GF_REG_MT6878_OPP_TABLE_GPU	0x03EC
++#define GF_REG_MT6878_OPP_TABLE_STK	0x0A7C
++
+ #define MFG_MT8196_E2_ID		0x101
+ #define GPUEB_SLEEP_MAGIC		0x55667788UL
+ #define GPUEB_MEM_MAGIC			0xBABADADAUL
+ 
++#define GF_TARGET_GPU			1
++
+ #define GPUEB_TIMEOUT_US		10000UL
+ #define GPUEB_POLL_US			50
+ 
+@@ -282,6 +289,18 @@ struct mtk_mfg_variant {
+ 	unsigned int num_clks;
+ 	const char *const *regulator_names;
+ 	unsigned int num_regulators;
++	/** @reg_freq_gpu: offset of the GPU core's current frequency in the shared memory */
++	u16 reg_freq_gpu;
++	/** @reg_shader_present: offset of the shader core mask in the shared memory */
++	u16 reg_shader_present;
++	/** @reg_opp_table_gpu: offset of the GPU's OPP table in the shared memory */
++	u16 reg_opp_table_gpu;
++	/** @reg_opp_table_stk: offset of the stack's OPP table in the shared memory */
++	u16 reg_opp_table_stk;
++	/** @eb_always_on: the EB manages its own power, only the GPU is switched */
++	bool eb_always_on;
++	/** @single_rail: core and stack share one supply and one OPP table */
++	bool single_rail;
+ 	/** @turbo_below: opp indices below this value are considered turbo */
+ 	unsigned int turbo_below;
+ 	int (*init)(struct mtk_mfg *mfg);
+@@ -307,7 +326,7 @@ static unsigned long mtk_mfg_recalc_rate_gpu(struct clk_hw *hw,
+ {
+ 	struct mtk_mfg *mfg = container_of(hw, struct mtk_mfg, clk_core_hw);
+ 
+-	return readl(mfg->shared_mem + GF_REG_FREQ_OUT_GPU) * HZ_PER_KHZ;
++	return readl(mfg->shared_mem + mfg->variant->reg_freq_gpu) * HZ_PER_KHZ;
+ }
+ 
+ static unsigned long mtk_mfg_recalc_rate_stack(struct clk_hw *hw,
+@@ -346,6 +365,9 @@ static int mtk_mfg_eb_on(struct mtk_mfg *mfg)
+ 	u32 val;
+ 	int ret;
+ 
++	if (mfg->variant->eb_always_on)
++		return 0;
++
+ 	/*
+ 	 * If MFG is already on from e.g. the bootloader, skip doing the
+ 	 * power-on sequence, as it wouldn't work without powering it off first.
+@@ -402,6 +424,9 @@ static int mtk_mfg_eb_off(struct mtk_mfg *mfg)
+ 	u32 val;
+ 	int ret;
+ 
++	if (mfg->variant->eb_always_on)
++		return 0;
++
+ 	ret = mbox_send_message(mfg->slp_mbox->ch, &msg);
+ 	if (ret < 0) {
+ 		dev_err(dev, "Cannot send sleep command: %pe\n", ERR_PTR(ret));
+@@ -502,9 +527,15 @@ static int mtk_mfg_set_oppidx(struct mtk_mfg *mfg, unsigned int opp_idx)
+ 	if (opp_idx >= mfg->num_gpu_opps)
+ 		return -EINVAL;
+ 
+-	msg.cmd = CMD_FIX_DUAL_TARGET_OPPIDX;
+-	msg.u.dual_commit.gpu_oppidx = opp_idx;
+-	msg.u.dual_commit.stack_oppidx = opp_idx;
++	if (mfg->variant->single_rail) {
++		msg.cmd = CMD_COMMIT;
++		msg.target = GF_TARGET_GPU;
++		msg.u.oppidx = opp_idx;
++	} else {
++		msg.cmd = CMD_FIX_DUAL_TARGET_OPPIDX;
++		msg.u.dual_commit.gpu_oppidx = opp_idx;
++		msg.u.dual_commit.stack_oppidx = opp_idx;
++	}
+ 
+ 	ret = mtk_mfg_send_ipi(mfg, &msg);
+ 	if (ret) {
+@@ -550,7 +581,7 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
+ 	}
+ 
+ 	for (i = 0; i < mfg->num_gpu_opps; i++) {
+-		memcpy_fromio(&e, mfg->shared_mem + GF_REG_OPP_TABLE_GPU + i * sizeof(e),
++		memcpy_fromio(&e, mfg->shared_mem + mfg->variant->reg_opp_table_gpu + i * sizeof(e),
+ 			      sizeof(e));
+ 		if (mem_is_zero(&e, sizeof(e))) {
+ 			dev_err(dev, "ran into an empty GPU OPP at index %u\n",
+@@ -565,7 +596,7 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
+ 	}
+ 
+ 	for (i = 0; i < mfg->num_stack_opps; i++) {
+-		memcpy_fromio(&e, mfg->shared_mem + GF_REG_OPP_TABLE_STK + i * sizeof(e),
++		memcpy_fromio(&e, mfg->shared_mem + mfg->variant->reg_opp_table_stk + i * sizeof(e),
+ 			      sizeof(e));
+ 		if (mem_is_zero(&e, sizeof(e))) {
+ 			dev_err(dev, "ran into an empty Stack OPP at index %u\n",
+@@ -620,10 +651,24 @@ static const struct mtk_mfg_variant mtk_mfg_mt8196_variant = {
+ 	.num_clks = ARRAY_SIZE(mtk_mfg_mt8196_clk_names),
+ 	.regulator_names = mtk_mfg_mt8196_regulators,
+ 	.num_regulators = ARRAY_SIZE(mtk_mfg_mt8196_regulators),
++	.reg_freq_gpu = GF_REG_FREQ_OUT_GPU,
++	.reg_shader_present = GF_REG_SHADER_PRESENT,
++	.reg_opp_table_gpu = GF_REG_OPP_TABLE_GPU,
++	.reg_opp_table_stk = GF_REG_OPP_TABLE_STK,
+ 	.turbo_below = 7,
+ 	.init = mtk_mfg_mt8196_init,
+ };
+ 
++/* the EB also switches the GPU's clocks and supplies */
++static const struct mtk_mfg_variant mtk_mfg_mt6878_variant = {
++	.reg_freq_gpu = GF_REG_FREQ_CUR_GPU,	/* the other field stays 0 */
++	.reg_shader_present = GF_REG_MT6878_SHADER_PRESENT,
++	.reg_opp_table_gpu = GF_REG_MT6878_OPP_TABLE_GPU,
++	.reg_opp_table_stk = GF_REG_MT6878_OPP_TABLE_STK,
++	.eb_always_on = true,
++	.single_rail = true,
++};
++
+ static void mtk_mfg_mbox_rx_callback(struct mbox_client *cl, void *mssg)
+ {
+ 	struct mtk_mfg_mbox *mb = container_of(cl, struct mtk_mfg_mbox, cl);
+@@ -893,7 +938,7 @@ static int mtk_mfg_init_nvmem_provider(struct mtk_mfg *mfg)
+ 		return dev_err_probe(dev, PTR_ERR(nvdev), "Couldn't register nvmem provider\n");
+ 
+ 	cell.name = "shader-present";
+-	cell.offset = GF_REG_SHADER_PRESENT;
++	cell.offset = mfg->variant->reg_shader_present;
+ 	cell.bytes = 4;
+ 	cell.np = of_get_child_by_name(dev->of_node, cell.name);
+ 
+@@ -1046,6 +1091,7 @@ static int mtk_mfg_probe(struct platform_device *pdev)
+ }
+ 
+ static const struct of_device_id mtk_mfg_of_match[] = {
++	{ .compatible = "mediatek,mt6878-gpufreq", .data = &mtk_mfg_mt6878_variant },
+ 	{ .compatible = "mediatek,mt8196-gpufreq", .data = &mtk_mfg_mt8196_variant },
+ 	{}
+ };
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
 index b89ef40df..e3acad838 100644
 --- a/drivers/power/supply/Kconfig

@@ -71,6 +71,20 @@
 		};
 
 		/*
+		 * Shared memory of the GPU's firmware. The bootloader allocates it; the boot
+		 * shim puts the real address here and into the log area behind it.
+		 */
+		gpueb_shared: gpueb@7fe70000 {
+			reg = <0 0x7fe70000 0 0x4000>;
+			no-map;
+		};
+
+		gpueb-log@7fe74000 {
+			reg = <0 0x7fe74000 0 0x17c000>;
+			no-map;
+		};
+
+		/*
 		 * Copy of the chip's efuse data. Reading the efuses themselves hangs the bus
 		 * (firmware only), the bootloader hands the data over in its own device tree;
 		 * the boot shim puts it into the last page of the framebuffer's reservation,
@@ -132,6 +146,18 @@
 		device_type = "memory";
 		reg = <0 0x40000000 0 0x40000000>;
 	};
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpueb_mbox {
+	status = "okay";
+};
+
+&gpufreq {
+	status = "okay";
 };
 
 &lvts {

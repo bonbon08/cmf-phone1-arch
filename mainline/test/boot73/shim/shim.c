@@ -126,6 +126,62 @@ static int have_region(const void *fdt, int parent, uint64_t base)
 	return 0;
 }
 
+static int contains(const char *s, const char *part)
+{
+	size_t n = strlen(part);
+
+	for (; s && *s; s++)
+		if (!strncmp(s, part, n))
+			return 1;
+	return 0;
+}
+
+static int find_region(const void *fdt, int parent, const char *part)
+{
+	int child;
+
+	fdt_for_each_subnode(child, fdt, parent)
+		if (contains(fdt_get_name(fdt, child, NULL), part))
+			return child;
+	return -1;
+}
+
+/*
+ * The GPU firmware's shared memory: LK allocates one block and picks the address. Our tree has
+ * two nodes for it, the part shared with the kernel and the log area behind it.
+ */
+static void place_gpueb(const void *lk, int lk_parent, void *fdt, int parent)
+{
+	int lk_node = find_region(lk, lk_parent, "GPUEB_SHARED");
+	int shared = find_region(fdt, parent, "gpueb@");
+	int log = find_region(fdt, parent, "gpueb-log@");
+	const fdt64_t *reg, *old;
+	uint64_t base, size, used;
+	fdt64_t val[2];
+	int len;
+
+	if (lk_node < 0 || shared < 0 || log < 0)
+		return;
+	reg = fdt_getprop(lk, lk_node, "reg", &len);
+	if (!reg || len < 16)
+		return;
+	old = fdt_getprop(fdt, shared, "reg", &len);
+	if (!old || len < 16)
+		return;
+	base = fdt64_ld(reg);
+	size = fdt64_ld(reg + 1);
+	used = fdt64_ld(old + 1);
+	if (size <= used)
+		return;
+	/* same length as before: nothing in the tree moves, the offsets stay valid */
+	fdt64_st(&val[0], base);
+	fdt64_st(&val[1], used);
+	fdt_setprop_inplace(fdt, shared, "reg", val, sizeof(val));
+	fdt64_st(&val[0], base + used);
+	fdt64_st(&val[1], size - used);
+	fdt_setprop_inplace(fdt, log, "reg", val, sizeof(val));
+}
+
 static void merge(const void *lk, void *fdt)
 {
 	int lk_node, node, child;
@@ -146,6 +202,7 @@ static void merge(const void *lk, void *fdt)
 			fdt_setprop_u32(fdt, node, "#size-cells", 2);
 			fdt_setprop(fdt, node, "ranges", NULL, 0);
 		}
+		place_gpueb(lk, lk_node, fdt, node);
 		fdt_for_each_subnode(child, lk, lk_node) {
 			const char *name = fdt_get_name(lk, child, NULL);
 			int len, n;
