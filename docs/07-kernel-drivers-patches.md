@@ -288,7 +288,8 @@ mainline/test/build-boot73.sh`): the storage is only read, all changes stay in R
 Nothing shell comes up too, software-rendered on the bootloader's framebuffer. CPU
 clocks (`mediatek-cpufreq-hw`), 23 temperature sensors (`mt6878-lvts.c`, read-only: the firmware
 runs them) and the power and volume keys work too. Writing to UFS is not tested; the display path,
-Wi-Fi and modem are still missing. The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
+Wi-Fi and modem are still missing; for Wi-Fi, the radio already powers on and its processor starts
+(test module `mainline/test/boot73/connsys`), the network driver does not exist yet. The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
 power and clocks, our tree adds the MT6878 to the two drivers that talk to it. Mesa supports the
 Mali-G615 from 26.3 on. simpledrm copies the GPU's frames with the CPU, so `apply-to-tree.sh` adds
 a cache sync there; without it parts of old frames can show.

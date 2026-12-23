@@ -242,15 +242,17 @@ by `initramfs/init` right before the vendor module it replaces.
      Open: SuperTuxKart dies with SIGSEGV when it is terminated (both times; cause unknown).
      Not tested: Vulkan (panvk, needs a newer libdisplay-info), load over several minutes, GPU
      temperature (sensor 23 is left out).
-  7. Wi-Fi, **first step works since 24 Dec (run 97)**: the radio subsystem switches on and off
-     (`mt6878-pm-domains.h`, supplies and pins in the device tree) and both chips answer:
-     digital part 0x02050401, radio chip 0x66318b01 (MT6631). The test module is
-     `mainline/test/boot73/connsys`. The Wi-Fi core ("soc7_0") has the same register map as the
-     MT7921, so the plan is a new bus part for mainline's `mt7921`, not a port of the vendor's
-     gen4m. Next: start the Wi-Fi processor (the vendor's `wf_pwr_on_consys_mcu()` and
-     conninfra's setup before it), then firmware, then mac80211. Whether the firmware talks the
-     MT7921's command set is not known yet. Not tested since: vrfio18 without voltage limits
-     (run 97 still set it from 1.82 V to 1.80 V).
+  7. Wi-Fi, **the Wi-Fi processor runs since 24 Dec (run 98)**, no Wi-Fi interface yet. The radio
+     subsystem switches on and off (`mt6878-pm-domains.h`, supplies and pins in the device tree),
+     both chips identify (0x02050401; MT6631, 0x66318b01) and are set up, and the Wi-Fi processor
+     reports ready after 188 ms, as fast as on the vendor kernel; six starts out of six, on and
+     off again each time. The bootloader loads its firmware from `connsys_wifi` into reserved
+     memory, so there is no download. All in the test module `mainline/test/boot73/connsys`,
+     which leaves out the subsystem's own sleep mode. The Wi-Fi core ("soc7_0", chip ID 7961) has
+     almost the MT7921's register map, shifted by 0x400000. Next: a bus part for mainline's
+     `mt7921` (rings, interrupts, start command 0x42 instead of the download, maybe the
+     calibration with the NVRAM data before it). Not known yet: whether the firmware
+     understands the MT7921's command set.
   8. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.

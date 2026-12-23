@@ -300,7 +300,8 @@ gelesen, alle Änderungen bleiben im RAM. Auch die Nothing-Oberfläche startet, 
 gerendert auf dem Framebuffer des Bootloaders. CPU-Takt (`mediatek-cpufreq-hw`), 23
 Temperatursensoren (`mt6878-lvts.c`, liest nur: Die Firmware betreibt sie) sowie Ein/Aus- und
 Lautstärketasten funktionieren ebenfalls. Schreiben auf UFS ist nicht getestet; Display-Pfad, WLAN
-und Modem fehlen noch. Die GPU läuft mit Mainlines `panthor`: Ihre Firmware (GPUEB) schaltet Strom und
+und Modem fehlen noch; beim WLAN lässt sich der Funkteil schon einschalten und sein Prozessor startet
+(Testmodul `mainline/test/boot73/connsys`), der Netzwerktreiber fehlt noch. Die GPU läuft mit Mainlines `panthor`: Ihre Firmware (GPUEB) schaltet Strom und
 Takt, unser Baum ergänzt den MT6878 in den zwei Treibern, die mit ihr reden. Mesa unterstützt die
 Mali-G615 ab 26.3. simpledrm kopiert die Bilder der GPU mit der CPU, deshalb ergänzt
 `apply-to-tree.sh` dort einen Cache-Abgleich; ohne ihn können Reste alter Bilder erscheinen.
