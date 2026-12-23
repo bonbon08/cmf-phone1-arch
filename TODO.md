@@ -231,9 +231,17 @@ by `initramfs/init` right before the vendor module it replaces.
      shell renders on the GPU and is copied to simpledrm, the clock scales from 265 to
      1047 MHz. **Needs Mesa 26.3**: 26.2.6, which is installed on the phone, does not know the
      G615; 26.3.3 is in the Arch Linux ARM repository (tested in the RAM overlay only).
-     `tetris-nothing-session` picks the GPU if Mesa supports it (the check was run on the
-     phone, the finished script has not started a session yet). Not tested: Vulkan (panvk,
-     needs a newer libdisplay-info), long load, GPU temperature (sensor 23 is left out).
+     `tetris-nothing-session` picks the GPU if Mesa supports it (started the session in run 96).
+     Run 95 ended in a garbled screen after a SuperTuxKart race. Two fixes: the mailbox driver
+     freed its channel only after handing over the reply, so a command sent at once got stuck
+     (-ETIMEDOUT, then -EPROTO in the log); and simpledrm copied frames the GPU had drawn
+     without syncing the CPU's caches (found by reading the code, the garbage itself was not
+     captured). Run 96 with both: a visible race of over a minute, the panel memory equal to
+     the compositor's picture before and after it, 150 confirmed GPU power cycles, no driver
+     error. Both are upstream candidates.
+     Open: SuperTuxKart dies with SIGSEGV when it is terminated (both times; cause unknown).
+     Not tested: Vulkan (panvk, needs a newer libdisplay-info), load over several minutes, GPU
+     temperature (sensor 23 is left out).
   7. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.

@@ -217,6 +217,48 @@ kconfig("drivers/regulator", "REGULATOR_MT6370", "REGULATOR_MT6369", '''\
 make("drivers/regulator", "obj-$(CONFIG_REGULATOR_MT6363) += mt6363-regulator.o",
      "obj-$(CONFIG_REGULATOR_MT6369) += mt6369-regulator.o")
 
+# simpledrm copies the frame with the CPU, through cached mappings. If a GPU that is not coherent
+# drew it (into a buffer simpledrm exported), the caches hold old data: parts of old frames show
+insert("drivers/gpu/drm/sysfb/drm_sysfb_modeset.c", "#include <linux/export.h>\n",
+       "#include <linux/dma-buf.h>\n#include <linux/dma-mapping.h>\n")
+insert("drivers/gpu/drm/sysfb/drm_sysfb_modeset.c", "#include <drm/drm_panic.h>\n",
+       "#include <drm/drm_gem_shmem_helper.h>\n")
+insert("drivers/gpu/drm/sysfb/drm_sysfb_modeset.c",
+       "void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_atomic_commit *state)\n", '''\
+/*
+ * drm_gem_fb_begin_cpu_access() only takes care of imported buffers. One of our own that
+ * another device has imported may have been written by that device, behind the CPU's caches.
+ */
+static void drm_sysfb_sync_exported(struct drm_framebuffer *fb)
+{
+	struct drm_gem_object *obj = drm_gem_fb_get_obj(fb, 0);
+	struct device *dev = fb->dev->dev;
+	struct sg_table *sgt;
+
+	if (!obj || drm_gem_is_imported(obj) || !obj->dma_buf)
+		return;
+
+	sgt = drm_gem_shmem_get_pages_sgt(to_drm_gem_shmem_obj(obj));
+	if (IS_ERR(sgt)) {
+		drm_warn_once(fb->dev, "cannot sync a shared buffer: %pe\\n", sgt);
+		return;
+	}
+
+	/* write back first: the CPU may have drawn into the buffer as well */
+	dma_sync_sgtable_for_device(dev, sgt, DMA_TO_DEVICE);
+	dma_sync_sgtable_for_cpu(dev, sgt, DMA_FROM_DEVICE);
+}
+
+''')
+insert("drivers/gpu/drm/sysfb/drm_sysfb_modeset.c",
+       "\tret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);\n\tif (ret)\n\t\treturn;\n",
+       "\tdrm_sysfb_sync_exported(fb);\n", after=True)
+insert("drivers/gpu/drm/sysfb/simpledrm.c",
+       "\tsdev = devm_drm_dev_alloc(&pdev->dev, drv, struct simpledrm_device, sysfb.dev);\n",
+       "\t/* the pages of shared buffers can lie anywhere in memory */\n"
+       "\tret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));\n"
+       "\tif (ret)\n\t\treturn ERR_PTR(ret);\n\n")
+
 # MT6878 thermal sensors, MT6363 keys
 kconfig("drivers/thermal/mediatek", "MTK_LVTS_THERMAL_DEBUGFS", "MTK_MT6878_THERMAL", '''\
 	tristate "MediaTek MT6878 thermal sensors"

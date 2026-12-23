@@ -1941,6 +1941,81 @@ index 000000000..def6638b6
 +
 +MODULE_DESCRIPTION("MediaTek MT6878 VLP clock generator driver");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+index d2de29caf..0f292fddd 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ 
++#include <linux/dma-buf.h>
++#include <linux/dma-mapping.h>
+ #include <linux/export.h>
+ #include <linux/slab.h>
+ 
+@@ -12,6 +14,7 @@
+ #include <drm/drm_fourcc.h>
+ #include <drm/drm_framebuffer.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
++#include <drm/drm_gem_shmem_helper.h>
+ #include <drm/drm_panic.h>
+ #include <drm/drm_print.h>
+ #include <drm/drm_probe_helper.h>
+@@ -326,6 +329,30 @@ int drm_sysfb_plane_helper_atomic_check(struct drm_plane *plane,
+ }
+ EXPORT_SYMBOL(drm_sysfb_plane_helper_atomic_check);
+ 
++/*
++ * drm_gem_fb_begin_cpu_access() only takes care of imported buffers. One of our own that
++ * another device has imported may have been written by that device, behind the CPU's caches.
++ */
++static void drm_sysfb_sync_exported(struct drm_framebuffer *fb)
++{
++	struct drm_gem_object *obj = drm_gem_fb_get_obj(fb, 0);
++	struct device *dev = fb->dev->dev;
++	struct sg_table *sgt;
++
++	if (!obj || drm_gem_is_imported(obj) || !obj->dma_buf)
++		return;
++
++	sgt = drm_gem_shmem_get_pages_sgt(to_drm_gem_shmem_obj(obj));
++	if (IS_ERR(sgt)) {
++		drm_warn_once(fb->dev, "cannot sync a shared buffer: %pe\n", sgt);
++		return;
++	}
++
++	/* write back first: the CPU may have drawn into the buffer as well */
++	dma_sync_sgtable_for_device(dev, sgt, DMA_TO_DEVICE);
++	dma_sync_sgtable_for_cpu(dev, sgt, DMA_FROM_DEVICE);
++}
++
+ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_atomic_commit *state)
+ {
+ 	struct drm_device *dev = plane->dev;
+@@ -347,6 +374,7 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 	ret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
+ 	if (ret)
+ 		return;
++	drm_sysfb_sync_exported(fb);
+ 
+ 	if (!drm_dev_enter(dev, &idx))
+ 		goto out_drm_gem_fb_end_cpu_access;
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+index 21ddf4502..fa452580d 100644
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -636,6 +636,11 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 	size_t nformats;
+ 	int ret;
+ 
++	/* the pages of shared buffers can lie anywhere in memory */
++	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));
++	if (ret)
++		return ERR_PTR(ret);
++
+ 	sdev = devm_drm_dev_alloc(&pdev->dev, drv, struct simpledrm_device, sysfb.dev);
+ 	if (IS_ERR(sdev))
+ 		return ERR_CAST(sdev);
 diff --git a/drivers/iio/adc/Kconfig b/drivers/iio/adc/Kconfig
 index 415e519ad..e1bba087e 100644
 --- a/drivers/iio/adc/Kconfig
@@ -4167,10 +4242,25 @@ index 000000000..f212ce267
 +MODULE_DESCRIPTION("LM3644 dual flash LED driver (CMF Phone 1)");
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/mailbox/mtk-gpueb-mailbox.c b/drivers/mailbox/mtk-gpueb-mailbox.c
-index f6d2beccd..b043e63c8 100644
+index f6d2beccd..e974278bb 100644
 --- a/drivers/mailbox/mtk-gpueb-mailbox.c
 +++ b/drivers/mailbox/mtk-gpueb-mailbox.c
-@@ -281,6 +281,23 @@ static int mtk_gpueb_mbox_probe(struct platform_device *pdev)
+@@ -116,8 +116,13 @@ static irqreturn_t mtk_gpueb_mbox_thread(int irq, void *data)
+ 
+ 		mtk_gpueb_mbox_read_rx(buf, ch);
+ 		writel(BIT(ch->num), ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_IRQ_CLR);
+-		mbox_chan_received_data(&ch->ebm->mbox.chans[ch->num], buf);
++		/*
++		 * Free the channel first: the client may send its next message as soon as it
++		 * has this one. A send that finds the channel busy stays in the mailbox
++		 * core's queue until another send, long after the client gave up on it.
++		 */
+ 		atomic_set(&ch->rx_status, 0);
++		mbox_chan_received_data(&ch->ebm->mbox.chans[ch->num], buf);
+ 		return IRQ_HANDLED;
+ 	}
+ 
+@@ -281,6 +286,23 @@ static int mtk_gpueb_mbox_probe(struct platform_device *pdev)
  	return devm_mbox_controller_register(ebm->dev, &ebm->mbox);
  }
  
@@ -4194,7 +4284,7 @@ index f6d2beccd..b043e63c8 100644
  static const struct mtk_gpueb_mbox_variant mtk_gpueb_mbox_mt8196 = {
  	.num_channels = 12,
  	.channels = {
-@@ -300,6 +317,7 @@ static const struct mtk_gpueb_mbox_variant mtk_gpueb_mbox_mt8196 = {
+@@ -300,6 +322,7 @@ static const struct mtk_gpueb_mbox_variant mtk_gpueb_mbox_mt8196 = {
  };
  
  static const struct of_device_id mtk_gpueb_mbox_of_ids[] = {
@@ -5010,7 +5100,7 @@ index a251af00e..e7f1888b2 100644
  	MTK_EINT_PIN(197, 3, 1, 0),
  	MTK_EINT_PIN(198, 3, 2, 0),
 diff --git a/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c b/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
-index 1417ffc22..593d2ff9d 100644
+index 1417ffc22..99311f6f6 100644
 --- a/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
 +++ b/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
 @@ -125,10 +125,17 @@
@@ -5079,7 +5169,17 @@ index 1417ffc22..593d2ff9d 100644
  	ret = mbox_send_message(mfg->slp_mbox->ch, &msg);
  	if (ret < 0) {
  		dev_err(dev, "Cannot send sleep command: %pe\n", ERR_PTR(ret));
-@@ -502,9 +527,15 @@ static int mtk_mfg_set_oppidx(struct mtk_mfg *mfg, unsigned int opp_idx)
+@@ -439,6 +464,9 @@ static int mtk_mfg_send_ipi(struct mtk_mfg *mfg, struct mtk_mfg_ipi_msg *msg)
+ 
+ 	msg->magic = mfg->ipi_magic;
+ 
++	/* a reply that came after its timeout must not count for this message */
++	reinit_completion(&mfg->gf_mbox->rx_done);
++
+ 	ret = mbox_send_message(mfg->gf_mbox->ch, msg);
+ 	if (ret < 0) {
+ 		dev_err(dev, "Cannot send GPUFreq IPI command: %pe\n", ERR_PTR(ret));
+@@ -502,9 +530,15 @@ static int mtk_mfg_set_oppidx(struct mtk_mfg *mfg, unsigned int opp_idx)
  	if (opp_idx >= mfg->num_gpu_opps)
  		return -EINVAL;
  
@@ -5098,7 +5198,7 @@ index 1417ffc22..593d2ff9d 100644
  
  	ret = mtk_mfg_send_ipi(mfg, &msg);
  	if (ret) {
-@@ -550,7 +581,7 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
+@@ -550,7 +584,7 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
  	}
  
  	for (i = 0; i < mfg->num_gpu_opps; i++) {
@@ -5107,7 +5207,7 @@ index 1417ffc22..593d2ff9d 100644
  			      sizeof(e));
  		if (mem_is_zero(&e, sizeof(e))) {
  			dev_err(dev, "ran into an empty GPU OPP at index %u\n",
-@@ -565,7 +596,7 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
+@@ -565,7 +599,7 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
  	}
  
  	for (i = 0; i < mfg->num_stack_opps; i++) {
@@ -5116,7 +5216,7 @@ index 1417ffc22..593d2ff9d 100644
  			      sizeof(e));
  		if (mem_is_zero(&e, sizeof(e))) {
  			dev_err(dev, "ran into an empty Stack OPP at index %u\n",
-@@ -620,10 +651,24 @@ static const struct mtk_mfg_variant mtk_mfg_mt8196_variant = {
+@@ -620,10 +654,24 @@ static const struct mtk_mfg_variant mtk_mfg_mt8196_variant = {
  	.num_clks = ARRAY_SIZE(mtk_mfg_mt8196_clk_names),
  	.regulator_names = mtk_mfg_mt8196_regulators,
  	.num_regulators = ARRAY_SIZE(mtk_mfg_mt8196_regulators),
@@ -5141,7 +5241,7 @@ index 1417ffc22..593d2ff9d 100644
  static void mtk_mfg_mbox_rx_callback(struct mbox_client *cl, void *mssg)
  {
  	struct mtk_mfg_mbox *mb = container_of(cl, struct mtk_mfg_mbox, cl);
-@@ -893,7 +938,7 @@ static int mtk_mfg_init_nvmem_provider(struct mtk_mfg *mfg)
+@@ -893,7 +941,7 @@ static int mtk_mfg_init_nvmem_provider(struct mtk_mfg *mfg)
  		return dev_err_probe(dev, PTR_ERR(nvdev), "Couldn't register nvmem provider\n");
  
  	cell.name = "shader-present";
@@ -5150,7 +5250,7 @@ index 1417ffc22..593d2ff9d 100644
  	cell.bytes = 4;
  	cell.np = of_get_child_by_name(dev->of_node, cell.name);
  
-@@ -1046,6 +1091,7 @@ static int mtk_mfg_probe(struct platform_device *pdev)
+@@ -1046,6 +1094,7 @@ static int mtk_mfg_probe(struct platform_device *pdev)
  }
  
  static const struct of_device_id mtk_mfg_of_match[] = {
