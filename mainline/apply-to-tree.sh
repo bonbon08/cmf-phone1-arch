@@ -31,6 +31,8 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/regulator/mt6363-regulator.c \
          drivers/regulator/mt6369-regulator.c \
          drivers/thermal/mediatek/mt6878-lvts.c \
+         drivers/mailbox/mtk-gpueb-mailbox.c \
+         drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c \
          drivers/input/keyboard/mtk-pmic-keys.c \
          include/linux/regulator/mt6369-regulator.h \
          include/dt-bindings/clock/mediatek,mt6878-clk.h \
@@ -40,6 +42,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml \
          Documentation/devicetree/bindings/regulator/mediatek,mt6369-regulator.yaml \
          Documentation/devicetree/bindings/thermal/mediatek,mt6878-lvts.yaml \
+         Documentation/devicetree/bindings/power/mediatek,mt6878-gpufreq.yaml \
          Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml; do
     install -Dm644 "$M/$f" "$T/$f"
 done
@@ -263,6 +266,10 @@ insert("Documentation/devicetree/bindings/spmi/mtk,spmi-mtk-pmif.yaml",
 ''')
 insert("Documentation/devicetree/bindings/input/mediatek,pmic-keys.yaml",
        "          - mediatek,mt6397-keys\n", "          - mediatek,mt6363-keys\n")
+insert("Documentation/devicetree/bindings/mailbox/mediatek,mt8196-gpueb-mbox.yaml",
+       "      - mediatek,mt8196-gpueb-mbox\n", "      - mediatek,mt6878-gpueb-mbox\n")
+insert("Documentation/devicetree/bindings/gpu/arm,mali-valhall-csf.yaml",
+       "              - mediatek,mt8196-mali\n", "              - mediatek,mt6878-mali\n")
 insert("Documentation/devicetree/bindings/phy/mediatek,xsphy.yaml",
        "          - mediatek,mt7988-xsphy\n", "          - mediatek,mt6878-xsphy\n")
 

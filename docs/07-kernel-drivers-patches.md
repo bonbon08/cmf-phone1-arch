@@ -288,4 +288,6 @@ mainline/test/build-boot73.sh`): the storage is only read, all changes stay in R
 Nothing shell comes up too, software-rendered on the bootloader's framebuffer. CPU
 clocks (`mediatek-cpufreq-hw`), 23 temperature sensors (`mt6878-lvts.c`, read-only: the firmware
 runs them) and the power and volume keys work too. Writing to UFS is not tested; the display path,
-GPU, Wi-Fi and modem are still missing.
+Wi-Fi and modem are still missing. The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
+power and clocks, our tree adds the MT6878 to the two drivers that talk to it. Mesa supports the
+Mali-G615 from 26.3 on.

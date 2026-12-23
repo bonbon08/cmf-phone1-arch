@@ -224,12 +224,22 @@ by `initramfs/init` right before the vendor module it replaces.
      - Keys: volume down is a GPIO, power and volume up come from the MT6363. Not tested:
        long press (the reset stays as the bootloader set it), wakeup from suspend.
      These drivers are built for 7.3 only (6.1 has the vendor's).
-  6. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
+  6. ~~GPU~~ **renders since 23 Dec (runs 94, 95)**: mainline's `panthor` on the Mali-G615 with
+     linux-firmware's `arch11.8`. Its power controller GPUEB speaks nearly the MT8196's
+     protocol: MT6878 variants in `mtk-gpueb-mailbox.c` and `mtk-mfg-pmdomain.c` (other
+     offsets in the status memory, one supply, the GPUEB is always on). Run 95: the Nothing
+     shell renders on the GPU and is copied to simpledrm, the clock scales from 265 to
+     1047 MHz. **Needs Mesa 26.3**: 26.2.6, which is installed on the phone, does not know the
+     G615; 26.3.3 is in the Arch Linux ARM repository (tested in the RAM overlay only).
+     `tetris-nothing-session` picks the GPU if Mesa supports it (the check was run on the
+     phone, the finished script has not started a session yet). Not tested: Vulkan (panvk,
+     needs a newer libdisplay-info), long load, GPU temperature (sensor 23 is left out).
+  7. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.
 - **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`
   plus HBM patch 0003; a mainline DRM panel driver is a candidate once there is a display path.
-- Blocked (need blobs or a whole subsystem): GPU, display path, modem, Wi-Fi/BT, GNSS, camera,
+- Blocked (need blobs or a whole subsystem): display path, modem, Wi-Fi/BT, GNSS, camera,
   sensors hub, fingerprint TEE.
 - Chips in the vendor DT that are **not fitted** on this phone (no nodes needed): rt5133, both
   rt6160, rt4831, rt5512, upm6720.

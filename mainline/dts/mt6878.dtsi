@@ -373,6 +373,55 @@
 			status = "disabled";
 		};
 
+		/* Mali-G615 MC2 (r1p3) */
+		gpu: gpu@13000000 {
+			compatible = "mediatek,mt6878-mali", "arm,mali-valhall-csf";
+			reg = <0 0x13000000 0 0x480000>;
+			interrupts = <GIC_SPI 271 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 269 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "job", "mmu", "gpu";
+			clocks = <&gpufreq 0>;
+			clock-names = "core";
+			nvmem-cells = <&gpu_shader_present>;
+			nvmem-cell-names = "shader-present";
+			power-domains = <&gpufreq>;
+			#cooling-cells = <2>;
+			status = "disabled";
+		};
+
+		/*
+		 * The GPUEB, a controller with its own firmware (started by the bootloader),
+		 * switches the GPU's power, clocks and voltages on request.
+		 */
+		gpufreq: power-controller@13c3fd1c {
+			compatible = "mediatek,mt6878-gpufreq";
+			reg = <0 0x13c3fd1c 0 0x64>, <0 0x13f90000 0 0x2000>;
+			reg-names = "gpr", "rpc";
+			clocks = <&clk26m>;
+			clock-names = "eb";
+			mboxes = <&gpueb_mbox 1>, <&gpueb_mbox 2>;
+			mbox-names = "gpufreq", "sleep";
+			memory-region = <&gpueb_shared>;
+			#clock-cells = <1>;
+			#nvmem-cell-cells = <0>;
+			#power-domain-cells = <0>;
+			status = "disabled";
+
+			gpu_shader_present: shader-present {
+			};
+		};
+
+		gpueb_mbox: mailbox@13c3fd80 {
+			compatible = "mediatek,mt6878-gpueb-mbox";
+			reg = <0 0x13c3fd80 0 0x280>, <0 0x13c62000 0 0x7c>;
+			reg-names = "data", "ctl";
+			interrupts = <GIC_SPI 273 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&clk26m>;
+			#mbox-cells = <1>;
+			status = "disabled";
+		};
+
 		spmi: spmi@1cc04000 {
 			compatible = "mediatek,mt6878-spmi", "mediatek,mt8195-spmi";
 			/* the PMICs' interrupts (RCS), an internal line of the pin controller */
