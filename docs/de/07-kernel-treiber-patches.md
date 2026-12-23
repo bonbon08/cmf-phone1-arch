@@ -302,4 +302,5 @@ Temperatursensoren (`mt6878-lvts.c`, liest nur: Die Firmware betreibt sie) sowie
 Lautstärketasten funktionieren ebenfalls. Schreiben auf UFS ist nicht getestet; Display-Pfad, WLAN
 und Modem fehlen noch. Die GPU läuft mit Mainlines `panthor`: Ihre Firmware (GPUEB) schaltet Strom und
 Takt, unser Baum ergänzt den MT6878 in den zwei Treibern, die mit ihr reden. Mesa unterstützt die
-Mali-G615 ab 26.3.
+Mali-G615 ab 26.3. simpledrm kopiert die Bilder der GPU mit der CPU, deshalb ergänzt
+`apply-to-tree.sh` dort einen Cache-Abgleich; ohne ihn können Reste alter Bilder erscheinen.

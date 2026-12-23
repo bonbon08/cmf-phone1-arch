@@ -290,4 +290,5 @@ clocks (`mediatek-cpufreq-hw`), 23 temperature sensors (`mt6878-lvts.c`, read-on
 runs them) and the power and volume keys work too. Writing to UFS is not tested; the display path,
 Wi-Fi and modem are still missing. The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
 power and clocks, our tree adds the MT6878 to the two drivers that talk to it. Mesa supports the
-Mali-G615 from 26.3 on.
+Mali-G615 from 26.3 on. simpledrm copies the GPU's frames with the CPU, so `apply-to-tree.sh` adds
+a cache sync there; without it parts of old frames can show.
