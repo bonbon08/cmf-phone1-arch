@@ -40,6 +40,12 @@ properties:
   "#size-cells":
     const: 0
 
+  keys:
+    type: object
+    $ref: /schemas/input/mediatek,pmic-keys.yaml
+    unevaluatedProperties: false
+    description: The PMIC's power and home key inputs.
+
 patternProperties:
   "^regulators(@[0-9a-f]+)?$":
     type: object

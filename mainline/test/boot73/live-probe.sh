@@ -24,5 +24,8 @@ done
 timeout 40 "$S" 'uname -a; uptime; systemctl is-system-running; systemctl --failed --no-legend --plain
     swapon --show; free -m; systemctl status tetris-phosh --no-pager -n 0
     for p in /sys/class/power_supply/*; do echo "$(basename $p) $(cat $p/capacity $p/status $p/current_now 2>/dev/null | tr "\n" " ")"; done
+    for z in /sys/class/thermal/thermal_zone*; do echo "temp $(cat $z/type) $(cat $z/temp 2>&1)"; done
+    for p in /sys/devices/system/cpu/cpufreq/policy*; do echo "$(basename $p) $(cat $p/related_cpus $p/scaling_driver $p/scaling_governor $p/cpuinfo_min_freq $p/cpuinfo_max_freq $p/scaling_cur_freq | tr "\n" " ")"; done
+    grep -E "gpio|pmic|spmi|rcs|Volume" /proc/interrupts; grep "N: Name" /proc/bus/input/devices
     echo alarm | sudo -S -p "" journalctl -b --no-pager -t nothing-wm | tail -60' > "$O.txt" 2>&1
 ls -la "$O"*

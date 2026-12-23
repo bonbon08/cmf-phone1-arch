@@ -12,10 +12,28 @@
 	mt6363: pmic@4 {
 		compatible = "mediatek,mt6363";
 		reg = <0x4 SPMI_USID>;
+		interrupts = <0x4 0 IRQ_TYPE_LEVEL_HIGH>;
 		interrupt-controller;
 		#interrupt-cells = <3>;
 		#address-cells = <1>;
 		#size-cells = <0>;
+
+		keys {
+			compatible = "mediatek,mt6363-keys";
+			interrupts = <0x4 48 IRQ_TYPE_LEVEL_HIGH>, <0x4 49 IRQ_TYPE_LEVEL_HIGH>,
+				     <0x4 51 IRQ_TYPE_LEVEL_HIGH>, <0x4 52 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "powerkey", "homekey", "powerkey_r", "homekey_r";
+
+			power-key {
+				linux,keycodes = <KEY_POWER>;
+				wakeup-source;
+			};
+
+			/* the PMIC's second key input */
+			home-key {
+				linux,keycodes = <KEY_VOLUMEUP>;
+			};
+		};
 
 		/* register offsets in the driver are relative to 0x30 */
 		mt6363_regulators: regulators@30 {
@@ -42,6 +60,7 @@
 	mt6369: pmic@5 {
 		compatible = "mediatek,mt6369";
 		reg = <0x5 SPMI_USID>;
+		interrupts = <0x5 0 IRQ_TYPE_LEVEL_HIGH>;
 		interrupt-controller;
 		#interrupt-cells = <3>;
 

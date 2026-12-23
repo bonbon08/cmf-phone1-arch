@@ -30,6 +30,8 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/mfd/mtk-spmi-pmic.c \
          drivers/regulator/mt6363-regulator.c \
          drivers/regulator/mt6369-regulator.c \
+         drivers/thermal/mediatek/mt6878-lvts.c \
+         drivers/input/keyboard/mtk-pmic-keys.c \
          include/linux/regulator/mt6369-regulator.h \
          include/dt-bindings/clock/mediatek,mt6878-clk.h \
          include/dt-bindings/iio/adc/mediatek,mt6375-adc.h \
@@ -37,6 +39,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          Documentation/devicetree/bindings/leds/ti,lm3644.yaml \
          Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml \
          Documentation/devicetree/bindings/regulator/mediatek,mt6369-regulator.yaml \
+         Documentation/devicetree/bindings/thermal/mediatek,mt6878-lvts.yaml \
          Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml; do
     install -Dm644 "$M/$f" "$T/$f"
 done
@@ -211,6 +214,26 @@ kconfig("drivers/regulator", "REGULATOR_MT6370", "REGULATOR_MT6369", '''\
 make("drivers/regulator", "obj-$(CONFIG_REGULATOR_MT6363) += mt6363-regulator.o",
      "obj-$(CONFIG_REGULATOR_MT6369) += mt6369-regulator.o")
 
+# MT6878 thermal sensors, MT6363 keys
+kconfig("drivers/thermal/mediatek", "MTK_LVTS_THERMAL_DEBUGFS", "MTK_MT6878_THERMAL", '''\
+	tristate "MediaTek MT6878 thermal sensors"
+	depends on HAS_IOMEM && NVMEM
+	help
+	  Say Y or M for the temperature sensors of the MediaTek MT6878
+	  (Dimensity 7300). The firmware runs the sensors, the driver only
+	  reads them.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called mt6878-lvts.
+''')
+make("drivers/thermal/mediatek", "obj-$(CONFIG_MTK_LVTS_THERMAL)\t+= lvts_thermal.o",
+     "obj-$(CONFIG_MTK_MT6878_THERMAL)\t+= mt6878-lvts.o")
+p = T / "drivers/input/keyboard/Kconfig"
+s = p.read_text()
+a = "\tdepends on MFD_MT6397 || COMPILE_TEST\n\thelp\n\t  Say Y here if you want to use the pmic keys"
+assert s.count(a) == 1
+p.write_text(s.replace(a, a.replace("MFD_MT6397 ||", "MFD_MT6397 || MFD_MTK_SPMI_PMIC ||")))
+
 insert("arch/arm64/boot/dts/mediatek/Makefile",
        "dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb\n",
        "dtb-$(CONFIG_ARCH_MEDIATEK) += mt6878-nothing-tetris.dtb\n", after=True)
@@ -222,6 +245,24 @@ insert("Documentation/devicetree/bindings/usb/mediatek,mtk-xhci.yaml",
        "          - mediatek,mt7622-xhci\n", "          - mediatek,mt6878-xhci\n")
 insert("Documentation/devicetree/bindings/spmi/mtk,spmi-mtk-pmif.yaml",
        "              - mediatek,mt8186-spmi\n", "              - mediatek,mt6878-spmi\n")
+insert("Documentation/devicetree/bindings/spmi/mtk,spmi-mtk-pmif.yaml",
+       "  assigned-clocks:\n    maxItems: 1\n", '''\
+  interrupts:
+    maxItems: 1
+    description: The PMICs' interrupt request (RCS).
+
+  interrupt-names:
+    const: rcs
+
+  interrupt-controller: true
+
+  "#interrupt-cells":
+    const: 3
+    description: The PMIC's SPMI slave ID, an unused number and the trigger type.
+
+''')
+insert("Documentation/devicetree/bindings/input/mediatek,pmic-keys.yaml",
+       "          - mediatek,mt6397-keys\n", "          - mediatek,mt6363-keys\n")
 insert("Documentation/devicetree/bindings/phy/mediatek,xsphy.yaml",
        "          - mediatek,mt7988-xsphy\n", "          - mediatek,mt6878-xsphy\n")
 

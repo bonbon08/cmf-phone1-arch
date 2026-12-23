@@ -189,6 +189,31 @@ static void merge(const void *lk, void *fdt)
 	}
 }
 
+/*
+ * The efuse data (thermal calibration, ...) as LK passes it: a word count, then the words, at
+ * the efuse offsets. Our tree reads it from efuse_mem (nvmem-rmem).
+ */
+#define EFUSE_MEM		0xffffe000UL
+#define EFUSE_MEM_SIZE		0x1000UL
+
+static void copy_efuses(const void *lk)
+{
+	const uint32_t *tag;
+	uint32_t bytes;
+	int len;
+
+	memset((void *)EFUSE_MEM, 0, EFUSE_MEM_SIZE);
+	tag = fdt_getprop(lk, fdt_path_offset(lk, "/chosen"), "atag,devinfo", &len);
+	if (!tag || len < 4)
+		return;
+	bytes = tag[0] * 4;		/* the tag is little endian */
+	if (bytes > (uint32_t)len - 4)
+		bytes = len - 4;
+	if (bytes > EFUSE_MEM_SIZE)
+		bytes = EFUSE_MEM_SIZE;
+	memmove((void *)EFUSE_MEM, tag + 1, bytes);
+}
+
 static void hide_lk_text(void)
 {
 	if (!(*OVL0_SRC_CON & OVL_L1_EN) || *OVL0_L1_ADDR != LK_TEXT_FB)
@@ -230,6 +255,7 @@ void shim_main(void *lk_fdt)
 	merge(lk_fdt, (void *)dtb);
 	fdt_pack((void *)dtb);
 	hide_lk_text();
+	copy_efuses(lk_fdt);
 	MARK(4);
 	*RGU_WDT_MODE = (*RGU_WDT_MODE & ~(WDT_MODE_IRQ_EN | WDT_MODE_DUAL_EN | 0xff000000U)) |
 			WDT_MODE_KEY;
