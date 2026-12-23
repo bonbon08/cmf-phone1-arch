@@ -12,10 +12,10 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..d0b9ea998
+index 000000000..d5d7e22e0
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,152 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
@@ -23,8 +23,8 @@ index 000000000..d0b9ea998
 + * What mainline 7.3 can drive on this phone with our ports: pins, the I2C buses, and on
 + * them the MT6375 SubPMIC (core, Type-C, charger, ADC, gauge), the touch controller, the
 + * haptic driver, the flash LED, the USB-C audio switch and the speaker amplifier.
-+ * Not described yet: display, GPU, UFS storage (needs its clocks and PHY), USB, PMIC
-+ * regulators (MT6363/MT6369), modem, Wi-Fi/BT, audio. The bootloader passes the memory
++ * Also USB, the PMIC regulators (MT6363/MT6369) and the UFS storage.
++ * Not described yet: display, GPU, modem, Wi-Fi/BT, audio. The bootloader passes the memory
 + * size and the reserved memory; the console is the framebuffer the bootloader leaves on
 + * (no UART on the phone's connectors).
 + */
@@ -135,6 +135,15 @@ index 000000000..d0b9ea998
 +	status = "okay";
 +};
 +
++/*
++ * UFS storage. The vendor also names VUFS12 as VCCQ, but switches it off (off on the running
++ * vendor system: the device takes its I/O supply from the always-on VUFS18).
++ */
++&ufshci {
++	vcc-supply = <&mt6363_vemc>;
++	status = "okay";
++};
++
 +/* haptic driver */
 +&i2c0 {
 +	status = "okay";
@@ -161,10 +170,10 @@ index 000000000..d0b9ea998
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..f62179a0a
+index 000000000..1d5e249a5
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,542 @@
+@@ -0,0 +1,579 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -393,6 +402,43 @@ index 000000000..f62179a0a
 +			compatible = "mediatek,mt6878-ufscfg-pdn";
 +			reg = <0 0x112bb000 0 0x1000>;
 +			#clock-cells = <1>;
++			#reset-cells = <1>;
++		};
++
++		/*
++		 * UFS host. No "phys": on this SoC the M-PHY is run by the firmware (the vendor's
++		 * PHY driver does nothing for "mphy-ver" 1), and so is the power domain, through
++		 * SMC calls (ufs-rtff-mtcmos).
++		 */
++		ufshci: ufshci@112b0000 {
++			compatible = "mediatek,mt6878-ufshci", "mediatek,mt8183-ufshci";
++			reg = <0 0x112b0000 0 0x2300>;
++			interrupts = <GIC_SPI 393 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&topckgen CLK_TOP_UFS_SEL>,
++				 <&topckgen CLK_TOP_AES_UFSFDE_SEL>,
++				 <&topckgen CLK_TOP_UFS_MBIST_SEL>,
++				 <&ufscfg_ao CLK_UFSAO_UNIPRO_TX_SYM>,
++				 <&ufscfg_ao CLK_UFSAO_UNIPRO_RX_SYM0>,
++				 <&ufscfg_ao CLK_UFSAO_UNIPRO_RX_SYM1>,
++				 <&ufscfg_ao CLK_UFSAO_UNIPRO_SYS>,
++				 <&ufscfg_ao CLK_UFSAO_UNIPRO_SAP_CFG>,
++				 <&ufscfg_ao CLK_UFSAO_PHY_TOP_AHB_S_BUS>,
++				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI>,
++				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI_AES>,
++				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI_AHB>,
++				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI_AXI>;
++			clock-names = "ufs_sel", "ufs_fde", "ufs_mbist",
++				      "unipro_tx_sym", "unipro_rx_sym0", "unipro_rx_sym1",
++				      "unipro_sys", "unipro_phy_sap", "phy_top_ahb_s_bus",
++				      "ufshci_ufs", "ufshci_aes", "ufshci_ufs_ahb",
++				      "ufshci_aes_axi";
++			freq-table-hz = <0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>,
++					<0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>;
++			resets = <&ufscfg_pdn 0>, <&ufscfg_pdn 1>, <&ufscfg_pdn 2>;
++			reset-names = "unipro_rst", "crypto_rst", "hci_rst";
++			mediatek,ufs-disable-mcq;
++			mediatek,ufs-rtff-mtcmos;
++			status = "disabled";
 +		};
 +
 +		imp_iic_wrap_e: clock-controller@11c25000 {
@@ -981,10 +1027,10 @@ index 000000000..72e9a92f5
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi b/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi
 new file mode 100644
-index 000000000..d47b9930e
+index 000000000..53369690c
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,59 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * CMF Phone 1 (Tetris): the MT6363 (main) and MT6369 (second) PMICs on SPMI, slave IDs 4
@@ -1008,6 +1054,21 @@ index 000000000..d47b9930e
 +		mt6363_regulators: regulators@30 {
 +			compatible = "mediatek,mt6363-regulator";
 +			reg = <0x30>;
++
++			/*
++			 * UFS: core supply (3.0 V) and I/O supply (also the pad supply of some
++			 * GPIOs). On for good and without voltage limits, so nothing but the
++			 * bootloader's setting and calibration is ever written.
++			 */
++			mt6363_vemc: vemc {
++				regulator-name = "vemc";
++				regulator-always-on;
++			};
++
++			mt6363_vufs18: vufs18 {
++				regulator-name = "vufs18";
++				regulator-always-on;
++			};
 +		};
 +	};
 +
@@ -1054,10 +1115,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..c0750f7f7
+index 000000000..55f00bf67
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,67 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -1115,3 +1176,13 @@ index 000000000..c0750f7f7
 +CONFIG_MFD_MTK_SPMI_PMIC=y
 +CONFIG_REGULATOR_MT6363=y
 +CONFIG_REGULATOR_MT6369=y
++# test boots of the Arch system with all changes in RAM
++CONFIG_OVERLAY_FS=y
++CONFIG_ZSMALLOC=y
++CONFIG_ZRAM=y
++CONFIG_ZRAM_BACKEND_ZSTD=y
++CONFIG_ZRAM_BACKEND_LZ4=y
++# a console font one can read on the 1080x2400 display
++CONFIG_FONTS=y
++CONFIG_FONT_8x16=y
++CONFIG_FONT_TER16x32=y

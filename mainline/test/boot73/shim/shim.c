@@ -55,6 +55,17 @@
 #define MARK(step)	do { } while (0)
 #endif
 
+/*
+ * The display overlay engine (OVL0_2L) as LK leaves it: layer 0 scans out the splash
+ * framebuffer (simpledrm draws there), layer 1 the buffer behind it, blended on top, with
+ * LK's text ("Orange State ..."). No driver here knows that layer, so the text would stay on
+ * the screen for good. It is switched off, and its buffer cleared (transparent) as well.
+ */
+#define OVL0_SRC_CON		((volatile uint32_t *)0x1400202cUL)
+#define OVL0_L1_ADDR		((volatile uint32_t *)0x14002f60UL)
+#define OVL_L1_EN		(1U << 1)
+#define LK_TEXT_FB		0xfeac6000UL	/* 0xfe0d0000 + 1088 * 2400 * 4 */
+#define LK_TEXT_FB_SIZE		(1080UL * 2400 * 4)
 
 /* appended to LK's command line, set by the build (later parameters win) */
 #ifndef SHIM_BOOTARGS
@@ -178,6 +189,14 @@ static void merge(const void *lk, void *fdt)
 	}
 }
 
+static void hide_lk_text(void)
+{
+	if (!(*OVL0_SRC_CON & OVL_L1_EN) || *OVL0_L1_ADDR != LK_TEXT_FB)
+		return;
+	*OVL0_SRC_CON &= ~OVL_L1_EN;
+	memset((void *)LK_TEXT_FB, 0, LK_TEXT_FB_SIZE);
+}
+
 void shim_main(void *lk_fdt)
 {
 	uintptr_t image = (uintptr_t)payload_image;
@@ -210,6 +229,7 @@ void shim_main(void *lk_fdt)
 	MARK(3);
 	merge(lk_fdt, (void *)dtb);
 	fdt_pack((void *)dtb);
+	hide_lk_text();
 	MARK(4);
 	*RGU_WDT_MODE = (*RGU_WDT_MODE & ~(WDT_MODE_IRQ_EN | WDT_MODE_DUAL_EN | 0xff000000U)) |
 			WDT_MODE_KEY;

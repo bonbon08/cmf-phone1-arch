@@ -21,6 +21,21 @@
 		mt6363_regulators: regulators@30 {
 			compatible = "mediatek,mt6363-regulator";
 			reg = <0x30>;
+
+			/*
+			 * UFS: core supply (3.0 V) and I/O supply (also the pad supply of some
+			 * GPIOs). On for good and without voltage limits, so nothing but the
+			 * bootloader's setting and calibration is ever written.
+			 */
+			mt6363_vemc: vemc {
+				regulator-name = "vemc";
+				regulator-always-on;
+			};
+
+			mt6363_vufs18: vufs18 {
+				regulator-name = "vufs18";
+				regulator-always-on;
+			};
 		};
 	};
 

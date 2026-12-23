@@ -7,7 +7,10 @@
 # built into out/build-7.3-tetris). The repo's ports, dts and config fragment are copied in
 # first, so the tree follows mainline/.
 #   mainline/test/build-boot73.sh [tree]
-# Environment: SHIM_BOOTARGS (plus SHIM_BOOTARGS_EXTRA) is appended to LK's command line
+# Environment: FAST=1 builds only the kernel, the dtb and the modules of the test initramfs
+# (boot73/modules.txt; a missing one shows up as a failing modprobe). ROOTFS=1
+# starts Arch from userdata (read-only, changes in RAM) instead of the tests, for 4 min or HOLD=<seconds>
+# (at most about 30 min, run-test.sh waits 40). SHIM_BOOTARGS (plus SHIM_BOOTARGS_EXTRA) is appended to LK's command line
 # (default below: the console into ramoops in debug_met; both watchdogs fed by the init, the
 # software one running from boot with a panic for a hang before the init; oops=panic, so an
 # oops under a spinlock ends in the warm reboot instead of a hang; /dev/mem open for
@@ -38,18 +41,33 @@ if [[ -n ${EXTRA_CONFIG:-} ]]; then
 fi
 
 "${MK[@]}" -s defconfig "${FRAGS[@]}"
-"${MK[@]}" -j"$(nproc)" Image modules mediatek/mt6878-nothing-tetris.dtb
-KVER=$(cat "$B/include/config/kernel.release")
-
-# modules: install all into a staging dir, take ours with their dependencies
 S=$OUT/boot73-modules
 rm -rf "$S"
-"${MK[@]}" -s INSTALL_MOD_PATH="$S" INSTALL_MOD_STRIP=1 modules_install
+if [[ -n ${FAST:-} ]]; then
+    # only the modules of the test initramfs (boot73/modules.txt), not all of defconfig's
+    mapfile -t KOS < "$R/mainline/test/boot73/modules.txt"
+    "${MK[@]}" -j"$(nproc)" Image mediatek/mt6878-nothing-tetris.dtb
+    "${MK[@]}" -j"$(nproc)" "${KOS[@]}"
+    KVER=$(cat "$B/include/config/kernel.release")
+    for k in "${KOS[@]}"; do
+        install -Dm644 "$B/$k" "$S/lib/modules/$KVER/kernel/$k"
+        llvm-strip --strip-debug "$S/lib/modules/$KVER/kernel/$k"
+    done
+    printf 'kernel/%s\n' "${KOS[@]}" > "$S/lib/modules/$KVER/modules.order"
+    cp "$B"/modules.builtin{,.modinfo} "$S/lib/modules/$KVER/"
+    depmod -b "$S" "$KVER"
+else
+    "${MK[@]}" -j"$(nproc)" Image modules mediatek/mt6878-nothing-tetris.dtb
+    KVER=$(cat "$B/include/config/kernel.release")
+    # install all into a staging dir; ours are taken from it with their dependencies
+    "${MK[@]}" -s INSTALL_MOD_PATH="$S" INSTALL_MOD_STRIP=1 modules_install
+fi
 I=$OUT/boot73-initramfs
 rm -rf "$I"
 mkdir -p "$I"/{bin,dev,proc,sys,tmp} "$I/lib/modules/$KVER"
 install -m755 "$BUSYBOX" "$I/bin/busybox"
 install -m755 "$R/mainline/test/boot73/init" "$I/init"
+install -m755 "$R/mainline/test/boot73/guard" "$I/guard"
 # firmware the ports load (from scripts/extract-vendor.sh)
 install -Dm644 "$OUT/vendor-extract/vendor/firmware/haptic_config.bin" "$I/lib/firmware/haptic_config.bin"
 install -Dm644 "$OUT/vendor-extract/vendor/firmware/aw882xx_acf.bin" "$I/lib/firmware/aw88261_acf.bin"
@@ -77,7 +95,8 @@ echo "initramfs modules: $(find "$I/lib/modules" -name '*.ko' | wc -l)"
 DTB=$B/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dtb
 SH=$R/mainline/test/boot73/shim
 SB=$OUT/boot73-shim
-SHIM_BOOTARGS="${SHIM_BOOTARGS-ramoops.mem_address=0x9f6ff000 ramoops.mem_size=0x100000 ramoops.console_size=0x100000 ramoops.record_size=0 ramoops.pmsg_size=0 ramoops.ftrace_size=0 watchdog.handle_boot_enabled=0 iomem=relaxed softdog.soft_active_on_boot=1 softdog.soft_margin=90 softdog.soft_panic=1 oops=panic ignore_loglevel}${SHIM_BOOTARGS_EXTRA:+ $SHIM_BOOTARGS_EXTRA}"
+SHIM_BOOTARGS="${SHIM_BOOTARGS-ramoops.mem_address=0x9f6ff000 ramoops.mem_size=0x100000 ramoops.console_size=0x100000 ramoops.record_size=0 ramoops.pmsg_size=0 ramoops.ftrace_size=0 watchdog.handle_boot_enabled=0 iomem=relaxed softdog.soft_active_on_boot=1 softdog.soft_margin=90 softdog.soft_panic=1 oops=panic log_buf_len=1M ignore_loglevel}${SHIM_BOOTARGS_EXTRA:+ $SHIM_BOOTARGS_EXTRA}"
+[[ -n ${ROOTFS:-} ]] && SHIM_BOOTARGS+=" tetris73.root=1${HOLD:+ tetris73.hold=$HOLD}"
 LLVM=$R/toolchain/clang-r487747c/bin
 rm -rf "$SB"; mkdir -p "$SB"
 # -mstrict-align: the shim runs with the MMU off, where every access is to device memory and

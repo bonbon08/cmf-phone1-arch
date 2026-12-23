@@ -28,6 +28,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/pinctrl/mediatek/pinctrl-mtk-mt6878.h \
          drivers/spmi/spmi-mtk-pmif.c \
          drivers/mfd/mtk-spmi-pmic.c \
+         drivers/regulator/mt6363-regulator.c \
          drivers/regulator/mt6369-regulator.c \
          include/linux/regulator/mt6369-regulator.h \
          include/dt-bindings/clock/mediatek,mt6878-clk.h \

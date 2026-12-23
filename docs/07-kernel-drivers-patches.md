@@ -280,5 +280,10 @@ their interrupt controller and creates the regulator devices (mainline's `mt6363
 our `mt6369-regulator`). That needed a fix to mainline's SPMI controller driver
 (`mainline/drivers/spmi/spmi-mtk-pmif.c`): it set up its software channel only after adding
 the bus, so a built-in PMIC driver that probed right away wrote its commands to the wrong
-register. With the MT6369's VTP regulator the touch controller answers. UFS and the display
-path are still missing.
+register. With the MT6369's VTP regulator the touch controller answers. UFS runs on mainline's
+`ufs-mediatek`; the firmware drives its M-PHY and power domain. Its core supply VEMC showed two
+bugs in mainline's `mt6363-regulator` (`mainline/drivers/regulator/mt6363-regulator.c`): it read
+1.2 V instead of 3.0 V. With storage, Arch Linux boots on 7.3 (`ROOTFS=1
+mainline/test/build-boot73.sh`): the storage is only read, all changes stay in RAM. The
+Nothing shell comes up too, software-rendered on the bootloader's framebuffer. Writing to
+UFS is not tested and the display path is still missing.

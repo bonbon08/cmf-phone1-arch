@@ -226,6 +226,43 @@
 			compatible = "mediatek,mt6878-ufscfg-pdn";
 			reg = <0 0x112bb000 0 0x1000>;
 			#clock-cells = <1>;
+			#reset-cells = <1>;
+		};
+
+		/*
+		 * UFS host. No "phys": on this SoC the M-PHY is run by the firmware (the vendor's
+		 * PHY driver does nothing for "mphy-ver" 1), and so is the power domain, through
+		 * SMC calls (ufs-rtff-mtcmos).
+		 */
+		ufshci: ufshci@112b0000 {
+			compatible = "mediatek,mt6878-ufshci", "mediatek,mt8183-ufshci";
+			reg = <0 0x112b0000 0 0x2300>;
+			interrupts = <GIC_SPI 393 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&topckgen CLK_TOP_UFS_SEL>,
+				 <&topckgen CLK_TOP_AES_UFSFDE_SEL>,
+				 <&topckgen CLK_TOP_UFS_MBIST_SEL>,
+				 <&ufscfg_ao CLK_UFSAO_UNIPRO_TX_SYM>,
+				 <&ufscfg_ao CLK_UFSAO_UNIPRO_RX_SYM0>,
+				 <&ufscfg_ao CLK_UFSAO_UNIPRO_RX_SYM1>,
+				 <&ufscfg_ao CLK_UFSAO_UNIPRO_SYS>,
+				 <&ufscfg_ao CLK_UFSAO_UNIPRO_SAP_CFG>,
+				 <&ufscfg_ao CLK_UFSAO_PHY_TOP_AHB_S_BUS>,
+				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI>,
+				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI_AES>,
+				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI_AHB>,
+				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI_AXI>;
+			clock-names = "ufs_sel", "ufs_fde", "ufs_mbist",
+				      "unipro_tx_sym", "unipro_rx_sym0", "unipro_rx_sym1",
+				      "unipro_sys", "unipro_phy_sap", "phy_top_ahb_s_bus",
+				      "ufshci_ufs", "ufshci_aes", "ufshci_ufs_ahb",
+				      "ufshci_aes_axi";
+			freq-table-hz = <0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>,
+					<0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>;
+			resets = <&ufscfg_pdn 0>, <&ufscfg_pdn 1>, <&ufscfg_pdn 2>;
+			reset-names = "unipro_rst", "crypto_rst", "hci_rst";
+			mediatek,ufs-disable-mcq;
+			mediatek,ufs-rtff-mtcmos;
+			status = "disabled";
 		};
 
 		imp_iic_wrap_e: clock-controller@11c25000 {
