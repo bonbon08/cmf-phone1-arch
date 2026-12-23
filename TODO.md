@@ -203,7 +203,8 @@ by `initramfs/init` right before the vendor module it replaces.
      touch, haptics, charger and gauge present, console on the display. `boot73/guard` saves
      the journal and returns to fastboot after 4 min (earlier: `touch /tmp/done`);
      Run 91: the **Nothing shell runs on 7.3** (lock screen; software rendering on simpledrm),
-     zram swap works. Not tested there: real touches (the interrupt count stayed 0).
+     zram swap works. Run 92: **touch works** (over 1000 interrupts from real use), the owner
+     unlocked the shell with the on-screen keyboard and an app (chatty) ran.
      LK's text ("Orange State ...") stayed on top of the shell: it is on a layer of its own
      (OVL0_2L layer 1, buffer 0xfeac6000), which the boot shim now switches off and clears (run
      92: register reads off; **to confirm by eye**). `HOLD=<s>` makes the Arch run longer.
