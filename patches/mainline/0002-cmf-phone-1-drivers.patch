@@ -182,10 +182,10 @@ index 000000000..cc1add24b
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/clk/mediatek/clk-mt6878-peri.c b/drivers/clk/mediatek/clk-mt6878-peri.c
 new file mode 100644
-index 000000000..0a9178197
+index 000000000..1db0d7dad
 --- /dev/null
 +++ b/drivers/clk/mediatek/clk-mt6878-peri.c
-@@ -0,0 +1,308 @@
+@@ -0,0 +1,318 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -440,7 +440,7 @@ index 000000000..0a9178197
 +	GATE_UFSAO(CLK_UFSAO_UNIPRO_RX_SYM1, "ufsao_unipro_rx_sym1", "top_f26m_ck", 2),
 +	GATE_UFSAO(CLK_UFSAO_UNIPRO_SYS, "ufsao_unipro_sys", "top_ufs_ck", 3),
 +	GATE_UFSAO(CLK_UFSAO_UNIPRO_SAP_CFG, "ufsao_unipro_sap_cfg", "top_f26m_ck", 8),
-+	GATE_UFSAO(CLK_UFSAO_PHY_TOP_AHB_S_BUS, "ufsao_phy_ahb_s_bus", "hf_fufs_faxi_ck", 9),
++	GATE_UFSAO(CLK_UFSAO_PHY_TOP_AHB_S_BUS, "ufsao_phy_ahb_s_bus", "top_axi_ufs_ck", 9),
 +};
 +
 +static const struct mtk_clk_desc ufsao_desc = {
@@ -460,13 +460,23 @@ index 000000000..0a9178197
 +static const struct mtk_gate ufspdn_clks[] = {
 +	GATE_UFSPDN(CLK_UFSPDN_UFSHCI, "ufspdn_UFSHCI", "top_ufs_ck", 0),
 +	GATE_UFSPDN(CLK_UFSPDN_UFSHCI_AES, "ufspdn_ufshci_aes", "top_aes_ufsfde_ck", 1),
-+	GATE_UFSPDN(CLK_UFSPDN_UFSHCI_AHB, "ufspdn_UFSHCI_ahb", "hf_fufs_faxi_ck", 3),
-+	GATE_UFSPDN(CLK_UFSPDN_UFSHCI_AXI, "ufspdn_UFSHCI_axi", "hf_fufs_fmem_sub_ck", 5),
++	GATE_UFSPDN(CLK_UFSPDN_UFSHCI_AHB, "ufspdn_UFSHCI_ahb", "top_axi_ufs_ck", 3),
++	GATE_UFSPDN(CLK_UFSPDN_UFSHCI_AXI, "ufspdn_UFSHCI_axi", "top_mem_sub_ufs_ck", 5),
++};
++
++/* bit 0: UniPro, 1: crypto, 2: UFSHCI */
++static u16 ufspdn_rst_ofs[] = { 0x48 };
++
++static const struct mtk_clk_rst_desc ufspdn_rst_desc = {
++	.version = MTK_RST_SET_CLR,
++	.rst_bank_ofs = ufspdn_rst_ofs,
++	.rst_bank_nr = ARRAY_SIZE(ufspdn_rst_ofs),
 +};
 +
 +static const struct mtk_clk_desc ufspdn_desc = {
 +	.clks = ufspdn_clks,
 +	.num_clks = ARRAY_SIZE(ufspdn_clks),
++	.rst_desc = &ufspdn_rst_desc,
 +};
 +
 +static const struct of_device_id of_match_clk_mt6878_peri[] = {
@@ -6055,6 +6065,164 @@ index 5a764cec8..97b898ce0 100644
  obj-$(CONFIG_REGULATOR_MT6370) += mt6370-regulator.o
  obj-$(CONFIG_REGULATOR_MT6380)	+= mt6380-regulator.o
  obj-$(CONFIG_REGULATOR_MT6397)	+= mt6397-regulator.o
+diff --git a/drivers/regulator/mt6363-regulator.c b/drivers/regulator/mt6363-regulator.c
+index aa6a8eb7a..9a42ee808 100644
+--- a/drivers/regulator/mt6363-regulator.c
++++ b/drivers/regulator/mt6363-regulator.c
+@@ -480,14 +480,39 @@ static int mt6363_regulator_set_load(struct regulator_dev *rdev, int load_uA)
+ 	return 0;
+ }
+ 
++/*
++ * VEMC has two voltage selectors in one register: a hardware strap (MT6363_TOP_TRAP)
++ * tells which one is in use. The calibration (fine) register is not affected by it.
++ */
++static int mt6363_vemc_get_range_mask(struct regulator_dev *rdev, unsigned int *mask)
++{
++	unsigned int trap;
++	int ret;
++
++	ret = regmap_read(rdev->regmap, MT6363_TOP_TRAP, &trap);
++	if (ret)
++		return ret;
++
++	switch (trap) {
++	case 0:
++		*mask = rdev->desc->vsel_range_mask;
++		return 0;
++	case 1:
++		*mask = MT6363_RG_VEMC_VOSEL_1_MASK;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
+ static int mt6363_vemc_set_voltage_sel(struct regulator_dev *rdev, unsigned int sel)
+ {
+ 	const u16 tma_unlock_key = MT6363_TMA_UNLOCK_VALUE;
+ 	const struct regulator_desc *rdesc = rdev->desc;
+ 	struct regmap *regmap = rdev->regmap;
+-	unsigned int range, val;
++	unsigned int range, range_mask;
++	const u16 tma_lock = 0;
+ 	int i, ret;
+-	u16 mask;
+ 
+ 	for (i = 0; i < rdesc->n_linear_ranges; i++) {
+ 		const struct linear_range *r = &rdesc->linear_ranges[i];
+@@ -501,46 +526,32 @@ static int mt6363_vemc_set_voltage_sel(struct regulator_dev *rdev, unsigned int
+ 	if (i == rdesc->n_linear_ranges)
+ 		return -EINVAL;
+ 
+-	ret = regmap_read(rdev->regmap, MT6363_TOP_TRAP, &val);
++	ret = mt6363_vemc_get_range_mask(rdev, &range_mask);
+ 	if (ret)
+ 		return ret;
+ 
+-	if (val > 1)
+-		return -EINVAL;
++	sel += rdesc->linear_ranges[i].min_sel;
++	sel <<= ffs(rdesc->vsel_mask) - 1;
++
++	range = rdesc->linear_range_selectors_bitfield[i];
++	range <<= ffs(range_mask) - 1;
+ 
+ 	/* Unlock TMA for writing */
+-	ret = regmap_bulk_write(rdev->regmap, MT6363_TOP_TMA_KEY_L,
++	ret = regmap_bulk_write(regmap, MT6363_TOP_TMA_KEY_L,
+ 				&tma_unlock_key, sizeof(tma_unlock_key));
+ 	if (ret)
+ 		return ret;
+ 
+-	/* If HW trapping value is 1, use VEMC_VOSEL_1 instead of VEMC_VOSEL_0 */
+-	if (val == 1) {
+-		mask = MT6363_RG_VEMC_VOSEL_1_MASK;
+-		sel = FIELD_PREP(MT6363_RG_VEMC_VOSEL_1_MASK, sel);
+-	} else {
+-		mask = rdesc->vsel_mask;
+-	}
+-
+-	sel <<= ffs(rdesc->vsel_mask) - 1;
+-	sel += rdesc->linear_ranges[i].min_sel;
+-
+-	range = rdesc->linear_range_selectors_bitfield[i];
+-	range <<= ffs(rdesc->vsel_range_mask) - 1;
+-
+-	/* Write to the vreg calibration register for voltage finetuning */
+-	ret = regmap_update_bits(regmap, rdesc->vsel_range_reg,
+-				 rdesc->vsel_range_mask, range);
++	ret = regmap_update_bits(regmap, rdesc->vsel_range_reg, range_mask, range);
+ 	if (ret)
+ 		goto lock_tma;
+ 
+-	/* Function must return the result of this write operation */
+-	ret = regmap_update_bits(regmap, rdesc->vsel_reg, mask, sel);
++	/* Write to the vreg calibration register for voltage finetuning */
++	ret = regmap_update_bits(regmap, rdesc->vsel_reg, rdesc->vsel_mask, sel);
+ 
+ lock_tma:
+ 	/* Unconditionally re-lock TMA */
+-	val = 0;
+-	regmap_bulk_write(rdev->regmap, MT6363_TOP_TMA_KEY_L, &val, 2);
++	regmap_bulk_write(regmap, MT6363_TOP_TMA_KEY_L, &tma_lock, sizeof(tma_lock));
+ 
+ 	return ret;
+ }
+@@ -548,40 +559,32 @@ static int mt6363_vemc_set_voltage_sel(struct regulator_dev *rdev, unsigned int
+ static int mt6363_vemc_get_voltage_sel(struct regulator_dev *rdev)
+ {
+ 	const struct regulator_desc *rdesc = rdev->desc;
+-	unsigned int vosel, trap, calsel;
+-	int vcal, vsel, range, ret;
++	unsigned int vcal, vosel, range_mask;
++	int range, ret;
++
++	ret = mt6363_vemc_get_range_mask(rdev, &range_mask);
++	if (ret)
++		return ret;
+ 
+-	ret = regmap_read(rdev->regmap, rdesc->vsel_reg, &vosel);
++	ret = regmap_read(rdev->regmap, rdesc->vsel_range_reg, &vosel);
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = regmap_read(rdev->regmap, rdesc->vsel_range_reg, &calsel);
++	ret = regmap_read(rdev->regmap, rdesc->vsel_reg, &vcal);
+ 	if (ret)
+ 		return ret;
+ 
+-	calsel &= rdesc->vsel_range_mask;
++	vosel = (vosel & range_mask) >> (ffs(range_mask) - 1);
++	vcal = (vcal & rdesc->vsel_mask) >> (ffs(rdesc->vsel_mask) - 1);
++
+ 	for (range = 0; range < rdesc->n_linear_ranges; range++)
+-		if (rdesc->linear_range_selectors_bitfield[range] != calsel)
++		if (rdesc->linear_range_selectors_bitfield[range] == vosel)
+ 			break;
+ 
+ 	if (range == rdesc->n_linear_ranges)
+ 		return -EINVAL;
+ 
+-	ret = regmap_read(rdev->regmap, MT6363_TOP_TRAP, &trap);
+-	if (ret)
+-		return ret;
+-
+-	/* If HW trapping value is 1, use VEMC_VOSEL_1 instead of VEMC_VOSEL_0 */
+-	if (trap > 1)
+-		return -EINVAL;
+-	else if (trap == 1)
+-		vsel = FIELD_GET(MT6363_RG_VEMC_VOSEL_1_MASK, vosel);
+-	else
+-		vsel = vosel & rdesc->vsel_mask;
+-
+-	vcal = linear_range_values_in_range_array(rdesc->linear_ranges, range);
+-
+-	return vsel + vcal;
++	return vcal + linear_range_values_in_range_array(rdesc->linear_ranges, range);
+ }
+ 
+ static int mt6363_va15_set_voltage_sel(struct regulator_dev *rdev, unsigned int sel)
 diff --git a/drivers/regulator/mt6369-regulator.c b/drivers/regulator/mt6369-regulator.c
 new file mode 100644
 index 000000000..96a7022b1
