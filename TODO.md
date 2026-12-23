@@ -187,9 +187,10 @@ by `initramfs/init` right before the vendor module it replaces.
      **bugs in mainline's mt6363-regulator** (the hardware strap was applied to the calibration
      register, the range lookup compared the wrong way round; a set would have written wrong
      bits), fixed in `mainline/drivers/regulator/mt6363-regulator.c` (run 88: 3.05 V with the
-     calibration), to send upstream. Open: no PMIC interrupts yet (the
-     MT6878's RCS interrupt through the SPMI controller is not wired, so OC protection is
-     off); only VTP has constraints, the rest stays as the bootloader left it.
+     calibration), to send upstream. PMIC interrupts work since run 93 (RCS
+     line, EINT 212, through the SPMI controller; mainline's handler looked at the wrong bits
+     (`bit / 7`) and never acknowledged slaves without a driver, to send upstream). Open: only VTP has
+     constraints, the rest stays as the bootloader left it.
   4. ~~UFS~~ **reads since 23 Dec (run 88)**: mainline's `ufs-mediatek` with the vendor's clocks,
      resets from `ufscfg_pdn`; M-PHY and power domain are run by the firmware (no `phys`, as
      the vendor's PHY driver does nothing here). 83 partitions, the hash of `boot_a` equals
@@ -208,10 +209,22 @@ by `initramfs/init` right before the vendor module it replaces.
      LK's text ("Orange State ...") stayed on top of the shell: it is on a layer of its own
      (OVL0_2L layer 1, buffer 0xfeac6000), which the boot shim now switches off and clears (run
      92: gone, confirmed by the owner). `HOLD=<s>` makes the Arch run longer.
-     `boot73/live-probe.sh <n>` collects state and screenshots meanwhile. Not there yet: cpufreq,
-     thermal zones, nftables (module not in the test set). `FAST=1` builds only the modules in
+     `boot73/live-probe.sh <n>` collects state and screenshots meanwhile. Not there yet:
+     nftables (module not in the test set). `FAST=1` builds only the modules in
      `boot73/modules.txt`.
-  5. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
+  5. ~~CPU clocks, temperatures, keys~~ **work since 23 Dec (run 93)**:
+     - CPU clocks: mainline's `mediatek-cpufreq-hw`, only device tree nodes; a fixed loop takes
+       7.8 s at 450 MHz and 1.9 s at 2.0 GHz (little), 1.8 s at 400 MHz and 0.29 s at 2.5 GHz
+       (big).
+     - Temperatures: `mt6878-lvts.c` only reads, the firmware runs the sensors. The formula
+       was compared with the vendor driver on 6.1 (within 0.9 degrees, read seconds apart).
+       The calibration comes from the bootloader's device tree through the boot shim: reading
+       the efuses at 0x11f10000 **hangs the bus**. Not tested: throttling at 90 degrees and
+       the shutdown at 115 degrees; the GPU sensor is left out (needs the GPU's power).
+     - Keys: volume down is a GPIO, power and volume up come from the MT6363. Not tested:
+       long press (the reset stays as the bootloader set it), wakeup from suspend.
+     These drivers are built for 7.3 only (6.1 has the vendor's).
+  6. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.
 - **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`

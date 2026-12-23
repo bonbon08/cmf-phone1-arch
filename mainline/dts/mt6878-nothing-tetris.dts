@@ -12,7 +12,11 @@
  */
 /dts-v1/;
 
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/pinctrl/mt65xx.h>
+
 #include "mt6878.dtsi"
+#include "mt6878-thermal.dtsi"
 #include "tetris-mt6375.dtsi"
 #include "tetris-pmic.dtsi"
 #include "tetris-hl5280-audioswitch.dtsi"
@@ -62,8 +66,34 @@
 		 * in the linear map. The boot shim keeps this node instead of the bootloader's.
 		 */
 		splash_mem: framebuffer@fe0d0000 {
-			reg = <0 0xfe0d0000 0 0x1f2f000>;
+			reg = <0 0xfe0d0000 0 0x1f2e000>;
 			no-map;
+		};
+
+		/*
+		 * Copy of the chip's efuse data. Reading the efuses themselves hangs the bus
+		 * (firmware only), the bootloader hands the data over in its own device tree;
+		 * the boot shim puts it into the last page of the framebuffer's reservation,
+		 * which lies behind the three buffers.
+		 */
+		efuse_mem: nvram@ffffe000 {
+			compatible = "nvmem-rmem";
+			reg = <0 0xffffe000 0 0x1000>;
+			no-map;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				lvts_calib1: calib@1ac {
+					reg = <0x1ac 0x30>;
+				};
+
+				lvts_calib2: calib@140 {
+					reg = <0x140 0x14>;
+				};
+			};
 		};
 	};
 
@@ -82,10 +112,41 @@
 		regulator-always-on;
 	};
 
+	/* volume down is a GPIO, power and volume up are on the PMIC (tetris-pmic.dtsi) */
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_keys_pins>;
+
+		key-volume-down {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&pio 54 GPIO_ACTIVE_LOW>;
+			debounce-interval = <30>;
+			wakeup-source;
+		};
+	};
+
 	/* the bootloader overwrites the size (8 GiB on this phone) */
 	memory@40000000 {
 		device_type = "memory";
 		reg = <0 0x40000000 0 0x40000000>;
+	};
+};
+
+&lvts {
+	nvmem-cells = <&lvts_calib1>, <&lvts_calib2>;
+	nvmem-cell-names = "calib-1", "calib-2";
+	status = "okay";
+};
+
+&pio {
+	gpio_keys_pins: gpio-keys-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(54) | 0)>;	/* GPIO */
+			input-enable;
+			bias-pull-up;
+		};
 	};
 };
 

@@ -34,6 +34,8 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a55";
 			reg = <0x000>;
+			performance-domains = <&performance 0>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <267>;
 		};
@@ -42,6 +44,8 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a55";
 			reg = <0x100>;
+			performance-domains = <&performance 0>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <267>;
 		};
@@ -50,6 +54,8 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a55";
 			reg = <0x200>;
+			performance-domains = <&performance 0>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <267>;
 		};
@@ -58,6 +64,8 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a55";
 			reg = <0x300>;
+			performance-domains = <&performance 0>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <267>;
 		};
@@ -66,6 +74,8 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a78";
 			reg = <0x400>;
+			performance-domains = <&performance 1>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <1024>;
 		};
@@ -74,6 +84,8 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a78";
 			reg = <0x500>;
+			performance-domains = <&performance 1>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <1024>;
 		};
@@ -82,6 +94,8 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a78";
 			reg = <0x600>;
+			performance-domains = <&performance 1>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <1024>;
 		};
@@ -90,6 +104,8 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a78";
 			reg = <0x700>;
+			performance-domains = <&performance 1>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <1024>;
 		};
@@ -163,6 +179,16 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
+
+		/*
+		 * CPU clocks and voltages: the MCUPM firmware (loaded by the bootloader) does the
+		 * switching; it gives its frequency tables and takes the requests in SRAM.
+		 */
+		performance: performance-controller@11bc10 {
+			compatible = "mediatek,cpufreq-hw";
+			reg = <0 0x0011bc10 0 0x120>, <0 0x0011bd30 0 0x120>;
+			#performance-domain-cells = <1>;
+		};
 
 		gic: interrupt-controller@c000000 {
 			compatible = "arm,gic-v3";
@@ -339,8 +365,21 @@
 		 * SPMI bus to the PMICs (MT6363, MT6369, MT6319), laid out as on MT8195. The PMIF
 		 * sits in the always-on VLP domain; the driver only turns these clocks on.
 		 */
+		/* sensors set up and also used by the firmware, only read here */
+		lvts: thermal-sensor@10315000 {
+			compatible = "mediatek,mt6878-lvts";
+			reg = <0 0x10315000 0 0x1000>, <0 0x10316000 0 0x1000>;
+			#thermal-sensor-cells = <1>;
+			status = "disabled";
+		};
+
 		spmi: spmi@1cc04000 {
 			compatible = "mediatek,mt6878-spmi", "mediatek,mt8195-spmi";
+			/* the PMICs' interrupts (RCS), an internal line of the pin controller */
+			interrupts-extended = <&pio 212 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "rcs";
+			interrupt-controller;
+			#interrupt-cells = <3>;
 			reg = <0 0x1cc04000 0 0x900>, <0 0x1cc01000 0 0x100>;
 			reg-names = "pmif", "spmimst";
 			clocks = <&vlpckgen CLK_VLP_PWRAP_ULPOSC_SEL>, <&clk26m>,

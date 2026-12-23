@@ -285,5 +285,7 @@ register. With the MT6369's VTP regulator the touch controller answers. UFS runs
 bugs in mainline's `mt6363-regulator` (`mainline/drivers/regulator/mt6363-regulator.c`): it read
 1.2 V instead of 3.0 V. With storage, Arch Linux boots on 7.3 (`ROOTFS=1
 mainline/test/build-boot73.sh`): the storage is only read, all changes stay in RAM. The
-Nothing shell comes up too, software-rendered on the bootloader's framebuffer. Writing to
-UFS is not tested and the display path is still missing.
+Nothing shell comes up too, software-rendered on the bootloader's framebuffer. CPU
+clocks (`mediatek-cpufreq-hw`), 23 temperature sensors (`mt6878-lvts.c`, read-only: the firmware
+runs them) and the power and volume keys work too. Writing to UFS is not tested; the display path,
+GPU, Wi-Fi and modem are still missing.

@@ -297,5 +297,7 @@ Firmware. An der Versorgung VEMC zeigten sich zwei Fehler in Mainlines `mt6363-r
 (`mainline/drivers/regulator/mt6363-regulator.c`): Er las 1,2 V statt 3,0 V. Mit dem Speicher
 startet Arch Linux unter 7.3 (`ROOTFS=1 mainline/test/build-boot73.sh`): Der Speicher wird nur
 gelesen, alle Änderungen bleiben im RAM. Auch die Nothing-Oberfläche startet, per Software
-gerendert auf dem Framebuffer des Bootloaders. Schreiben auf UFS ist nicht getestet, und der
-Display-Pfad fehlt noch.
+gerendert auf dem Framebuffer des Bootloaders. CPU-Takt (`mediatek-cpufreq-hw`), 23
+Temperatursensoren (`mt6878-lvts.c`, liest nur: Die Firmware betreibt sie) sowie Ein/Aus- und
+Lautstärketasten funktionieren ebenfalls. Schreiben auf UFS ist nicht getestet; Display-Pfad, GPU,
+WLAN und Modem fehlen noch.
