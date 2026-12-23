@@ -1,6 +1,6 @@
 # Open work
 
-Handoff list for the next session (state of 2026-12-11). The README's roadmap tables say *what*
+Handoff list for the next session (state of 2026-12-23). The README's roadmap tables say *what*
 works; this file says *what to do next* and where to start. Keep it current: strike what is done,
 add what you find.
 
@@ -183,11 +183,33 @@ by `initramfs/init` right before the vendor module it replaces.
      Run 87: all 52 regulators (35 MT6363, 17 MT6369) read; the MT6369 matches the vendor's
      (`out/regulators-vendor.txt`) except the ones the vendor turns on at runtime (vfp,
      vcn33-1); the MT6363 LDOs read with their calibration offset (vio18 1.82 V for 1.8 V),
-     the bucks differ by DVFS. Open: **VEMC reads 1.2 V, the vendor says 3.0 V** (check the
-     mainline VEMC voltage selection before UFS uses it); no PMIC interrupts yet (the
+     the bucks differ by DVFS. VEMC read 1.2 V instead of 3.0 V: two
+     **bugs in mainline's mt6363-regulator** (the hardware strap was applied to the calibration
+     register, the range lookup compared the wrong way round; a set would have written wrong
+     bits), fixed in `mainline/drivers/regulator/mt6363-regulator.c` (run 88: 3.05 V with the
+     calibration), to send upstream. Open: no PMIC interrupts yet (the
      MT6878's RCS interrupt through the SPMI controller is not wired, so OC protection is
      off); only VTP has constraints, the rest stays as the bootloader left it.
-  4. UFS with its PHY and clocks (storage for the rootfs); supplies VEMC, VUFS12, VUFS18.
+  4. ~~UFS~~ **reads since 23 Dec (run 88)**: mainline's `ufs-mediatek` with the vendor's clocks,
+     resets from `ufscfg_pdn`; M-PHY and power domain are run by the firmware (no `phys`, as
+     the vendor's PHY driver does nothing here). 83 partitions, the hash of `boot_a` equals
+     the vendor system's, 512 MiB at 1.0 GB/s. Supplies: VEMC and VUFS18 always on without
+     voltage limits; VUFS12 is on from the bootloader, the vendor turns it off. Not tested:
+     **writes**, runtime suspend over a long time. Binding: `mediatek,ufs.yaml` wants `phys` and
+     one clock for this fallback compatible.
+     **Arch Linux boots on 7.3 (run 90)**: `ROOTFS=1` for build-boot73.sh starts systemd from
+     userdata, which is only read (read-only block devices, ext4 `noload`), with an overlay in
+     RAM; the vendor services are masked. systemd reaches `running`, SSH at 172.16.42.1,
+     touch, haptics, charger and gauge present, console on the display. `boot73/guard` saves
+     the journal and returns to fastboot after 4 min (earlier: `touch /tmp/done`);
+     Run 91: the **Nothing shell runs on 7.3** (lock screen; software rendering on simpledrm),
+     zram swap works. Not tested there: real touches (the interrupt count stayed 0).
+     LK's text ("Orange State ...") stayed on top of the shell: it is on a layer of its own
+     (OVL0_2L layer 1, buffer 0xfeac6000), which the boot shim now switches off and clears (run
+     92: register reads off; **to confirm by eye**). `HOLD=<s>` makes the Arch run longer.
+     `boot73/live-probe.sh <n>` collects state and screenshots meanwhile. Not there yet: cpufreq,
+     thermal zones, nftables (module not in the test set). `FAST=1` builds only the modules in
+     `boot73/modules.txt`.
   5. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.

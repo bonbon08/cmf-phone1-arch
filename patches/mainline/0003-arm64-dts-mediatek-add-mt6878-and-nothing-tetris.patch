@@ -12,7 +12,7 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..61a0a2bfa
+index 000000000..d5d7e22e0
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 @@ -0,0 +1,152 @@
@@ -23,8 +23,8 @@ index 000000000..61a0a2bfa
 + * What mainline 7.3 can drive on this phone with our ports: pins, the I2C buses, and on
 + * them the MT6375 SubPMIC (core, Type-C, charger, ADC, gauge), the touch controller, the
 + * haptic driver, the flash LED, the USB-C audio switch and the speaker amplifier.
-+ * Not described yet: display, GPU, UFS storage (needs its clocks and PHY), USB, PMIC
-+ * regulators (MT6363/MT6369), modem, Wi-Fi/BT, audio. The bootloader passes the memory
++ * Also USB, the PMIC regulators (MT6363/MT6369) and the UFS storage.
++ * Not described yet: display, GPU, modem, Wi-Fi/BT, audio. The bootloader passes the memory
 + * size and the reserved memory; the console is the framebuffer the bootloader leaves on
 + * (no UART on the phone's connectors).
 + */
@@ -1115,10 +1115,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..f86420178
+index 000000000..55f00bf67
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,67 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -1178,3 +1178,11 @@ index 000000000..f86420178
 +CONFIG_REGULATOR_MT6369=y
 +# test boots of the Arch system with all changes in RAM
 +CONFIG_OVERLAY_FS=y
++CONFIG_ZSMALLOC=y
++CONFIG_ZRAM=y
++CONFIG_ZRAM_BACKEND_ZSTD=y
++CONFIG_ZRAM_BACKEND_LZ4=y
++# a console font one can read on the 1080x2400 display
++CONFIG_FONTS=y
++CONFIG_FONT_8x16=y
++CONFIG_FONT_TER16x32=y
