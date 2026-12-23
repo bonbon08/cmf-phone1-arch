@@ -242,12 +242,21 @@ by `initramfs/init` right before the vendor module it replaces.
      Open: SuperTuxKart dies with SIGSEGV when it is terminated (both times; cause unknown).
      Not tested: Vulkan (panvk, needs a newer libdisplay-info), load over several minutes, GPU
      temperature (sensor 23 is left out).
-  7. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
+  7. Wi-Fi, **first step works since 24 Dec (run 97)**: the radio subsystem switches on and off
+     (`mt6878-pm-domains.h`, supplies and pins in the device tree) and both chips answer:
+     digital part 0x02050401, radio chip 0x66318b01 (MT6631). The test module is
+     `mainline/test/boot73/connsys`. The Wi-Fi core ("soc7_0") has the same register map as the
+     MT7921, so the plan is a new bus part for mainline's `mt7921`, not a port of the vendor's
+     gen4m. Next: start the Wi-Fi processor (the vendor's `wf_pwr_on_consys_mcu()` and
+     conninfra's setup before it), then firmware, then mac80211. Whether the firmware talks the
+     MT7921's command set is not known yet. Not tested since: vrfio18 without voltage limits
+     (run 97 still set it from 1.82 V to 1.80 V).
+  8. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.
 - **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`
   plus HBM patch 0003; a mainline DRM panel driver is a candidate once there is a display path.
-- Blocked (need blobs or a whole subsystem): display path, modem, Wi-Fi/BT, GNSS, camera,
+- Blocked (need blobs or a whole subsystem): display path, modem, Bluetooth, GNSS, camera,
   sensors hub, fingerprint TEE.
 - Chips in the vendor DT that are **not fitted** on this phone (no nodes needed): rt5133, both
   rt6160, rt4831, rt5512, upm6720.

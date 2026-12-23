@@ -54,6 +54,11 @@
 				regulator-name = "vufs18";
 				regulator-always-on;
 			};
+
+			/* radio chip MT6631: I/O; no limits, it keeps the calibrated 1.82 V */
+			mt6363_vrfio18: vrf-io18 {
+				regulator-name = "vrfio18";
+			};
 		};
 	};
 
@@ -72,6 +77,19 @@
 				regulator-name = "vtp";
 				regulator-min-microvolt = <3000000>;
 				regulator-max-microvolt = <3000000>;
+			};
+
+			/* radio chip MT6631: Wi-Fi/Bluetooth and FM/GNSS */
+			mt6369_vcn33_1: vcn33-1 {
+				regulator-name = "vcn33-1";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			mt6369_vcn33_2: vcn33-2 {
+				regulator-name = "vcn33-2";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
 			};
 		};
 	};

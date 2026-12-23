@@ -33,9 +33,11 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/thermal/mediatek/mt6878-lvts.c \
          drivers/mailbox/mtk-gpueb-mailbox.c \
          drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c \
+         drivers/pmdomain/mediatek/mt6878-pm-domains.h \
          drivers/input/keyboard/mtk-pmic-keys.c \
          include/linux/regulator/mt6369-regulator.h \
          include/dt-bindings/clock/mediatek,mt6878-clk.h \
+         include/dt-bindings/power/mediatek,mt6878-power.h \
          include/dt-bindings/iio/adc/mediatek,mt6375-adc.h \
          Documentation/devicetree/bindings/input/richtek,rt6010-haptic.yaml \
          Documentation/devicetree/bindings/leds/ti,lm3644.yaml \
@@ -258,6 +260,15 @@ insert("drivers/gpu/drm/sysfb/simpledrm.c",
        "\t/* the pages of shared buffers can lie anywhere in memory */\n"
        "\tret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));\n"
        "\tif (ret)\n\t\treturn ERR_PTR(ret);\n\n")
+
+# MT6878 power domain of the radios
+insert("drivers/pmdomain/mediatek/mtk-pm-domains.c", '#include "mt6893-pm-domains.h"\n',
+       '#include "mt6878-pm-domains.h"\n')
+insert("drivers/pmdomain/mediatek/mtk-pm-domains.c",
+       '\t{\n\t\t.compatible = "mediatek,mt6893-power-controller",\n',
+       '\t{\n\t\t.compatible = "mediatek,mt6878-power-controller",\n\t\t.data = &mt6878_scpsys_data,\n\t},\n')
+insert("Documentation/devicetree/bindings/power/mediatek,power-controller.yaml",
+       "      - mediatek,mt6893-power-controller\n", "      - mediatek,mt6878-power-controller\n")
 
 # MT6878 thermal sensors, MT6363 keys
 kconfig("drivers/thermal/mediatek", "MTK_LVTS_THERMAL_DEBUGFS", "MTK_MT6878_THERMAL", '''\

@@ -237,3 +237,25 @@
 	status = "okay";
 	clock-frequency = <400000>;
 };
+
+&consys {
+	pinctrl-names = "default";
+	pinctrl-0 = <&consys_pins>;
+	vrfio18-supply = <&mt6363_vrfio18>;
+	vcn33-1-supply = <&mt6369_vcn33_1>;
+	vcn33-2-supply = <&mt6369_vcn33_2>;
+	status = "okay";
+};
+
+&pio {
+	/* lines between the SoC and the radio chip MT6631; function 1 is CONN_* on all of them */
+	consys_pins: consys-pins {
+		pins-lines {
+			pinmux = <(MTK_PIN_NO(172) | 1)>, <(MTK_PIN_NO(173) | 1)>,
+				 <(MTK_PIN_NO(174) | 1)>, <(MTK_PIN_NO(175) | 1)>,
+				 <(MTK_PIN_NO(176) | 1)>, <(MTK_PIN_NO(177) | 1)>,
+				 <(MTK_PIN_NO(178) | 1)>, <(MTK_PIN_NO(179) | 1)>,
+				 <(MTK_PIN_NO(180) | 1)>;
+		};
+	};
+};
