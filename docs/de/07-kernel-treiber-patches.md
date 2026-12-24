@@ -349,6 +349,10 @@ UCM-Profil `conf.d/mt6878` bietet Lautsprecher, Kopfhörer, Hörmuschel und beid
 Buchsenerkennung fehlt noch, Kopfhörer wählt man also von Hand; sie sind nicht getestet,
 Lautsprecher, Hörmuschel und Mikrofon schon.
 
+Im selben MT6685 sitzt die Echtzeituhr (`mainline/drivers/rtc/rtc-mt6685.c`). Der Kernel stellt beim
+Start seine Zeit nach ihr, und ihr Wecker löst über den SPMI-Bus einen Interrupt aus. Das Handy damit
+aus einem echten Standby zu wecken, klappt noch nicht.
+
 Die GPU läuft mit Mainlines `panthor`: Ihre Firmware (GPUEB) schaltet Strom und
 Takt, unser Baum ergänzt den MT6878 in den zwei Treibern, die mit ihr reden. Mesa unterstützt die
 Mali-G615 ab 26.3. simpledrm kopiert die Bilder der GPU mit der CPU, deshalb ergänzt

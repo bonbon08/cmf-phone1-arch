@@ -111,7 +111,7 @@ examples:
 
             codec {
                 compatible = "mediatek,mt6369-codec";
-                clocks = <&mt6685 0>;
+                clocks = <&mt6685_clk 0>;
                 clock-names = "dcxo";
                 vaud28-supply = <&mt6369_vaud28>;
                 #sound-dai-cells = <0>;
