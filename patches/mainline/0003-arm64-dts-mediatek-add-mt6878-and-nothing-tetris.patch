@@ -12,10 +12,10 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..0eb296f26
+index 000000000..0c14a5d8c
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,294 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
@@ -99,6 +99,15 @@ index 000000000..0eb296f26
 +
 +		gpueb-log@7fe74000 {
 +			reg = <0 0x7fe74000 0 0x17c000>;
++			no-map;
++		};
++
++		/*
++		 * The firmware of the radios with its working memory, as the bootloader reserves
++		 * and fills it (mblock-*-consys_emi_reserved)
++		 */
++		consys_mem: consys@85e00000 {
++			reg = <0 0x85e00000 0 0xd00000>;
 +			no-map;
 +		};
 +
@@ -272,6 +281,10 @@ index 000000000..0eb296f26
 +	vcn33-1-supply = <&mt6369_vcn33_1>;
 +	vcn33-2-supply = <&mt6369_vcn33_2>;
 +	status = "okay";
++};
++
++&consys_bt {
++	memory-region = <&consys_mem>;
 +};
 +
 +&consys_wifi {
@@ -829,10 +842,10 @@ index 000000000..8172e80de
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..f608cd498
+index 000000000..680869a7c
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,709 @@
+@@ -0,0 +1,717 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -1504,7 +1517,7 @@ index 000000000..f608cd498
 +		/* the radios: Wi-Fi, Bluetooth, GNSS, FM (digital part; the radio chip is separate) */
 +		consys: consys@18000000 {
 +			compatible = "mediatek,mt6878-consys";
-+			reg = <0 0x18000000 0 0x700000>;
++			reg = <0 0x18000000 0 0x700000>, <0 0x18800000 0 0x30000>;
 +			power-domains = <&spm MT6878_POWER_DOMAIN_CONN>;
 +			mediatek,topckgen = <&topckgen>;
 +			#reset-cells = <1>;
@@ -1520,6 +1533,14 @@ index 000000000..f608cd498
 +				interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>;
 +				resets = <&consys MT6878_CONSYS_RST_WIFI>;
 +				reset-names = "consys";
++			};
++
++			/* the doorbells; the data goes through the firmware's memory */
++			consys_bt: bluetooth@1803f000 {
++				compatible = "mediatek,mt6878-bluetooth";
++				reg = <0 0x1803f000 0 0x100>;
++				interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH 0>;
++				resets = <&consys MT6878_CONSYS_RST_BT>;
 +			};
 +		};
 +
@@ -1941,10 +1962,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..9e14fe386
+index 000000000..cd9a25bec
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,94 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -2028,5 +2049,14 @@ index 000000000..9e14fe386
 +CONFIG_MT7921E=m
 +CONFIG_MT7921_SOC=y
 +CONFIG_DMA_RESTRICTED_POOL=y
++# Bluetooth: the core in the same subsystem (module), with LE and what BlueZ and PipeWire use
++CONFIG_BT=m
++CONFIG_BT_LE=y
++CONFIG_BT_RFCOMM=m
++CONFIG_BT_RFCOMM_TTY=y
++CONFIG_BT_BNEP=m
++CONFIG_BT_HIDP=m
++CONFIG_BT_MT6878=m
++CONFIG_UHID=m
 +# suspend tests without sleeping (/sys/power/pm_test)
 +CONFIG_PM_DEBUG=y

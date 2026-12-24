@@ -37,6 +37,8 @@
 #define CFG_IP_VERSION		0x11000
 #define CFG_EFUSE		0x11020
 #define RFSPI_STA		0x42000
+#define RFSPI_BT_ADDR		0x42020
+#define RFSPI_BT_WDAT		0x42024
 #define RFSPI_TOP_ADDR		0x42050
 #define RFSPI_TOP_WDAT		0x42054
 #define RFSPI_TOP_RDAT		0x42058
@@ -46,6 +48,8 @@
 #define IP_VERSION_MT6878	0x02050401
 #define IP_VERSION_WF		0x02040300
 #define ADIE_CHIP_ID		0x24
+#define ADIE_BT_CLK		0xa08
+#define ADIE_BT_RCAL		0x064	/* among the registers of the Bluetooth part */
 #define ADIE_EFUSE_CTL		0x100
 #define ADIE_EFUSE_DATA(n)	(0x11c + (n) * 4)
 #define SEMA_RFSPI		12
@@ -74,6 +78,39 @@
 #define WF_DEBUG_CTRL_AO	0x810f0000
 #define WF_ROM_DONE		0x1d1e
 
+#define RGU_BT_PWR		0x00020
+#define RGU_BT_PWR_KEY		0x42540000
+#define RGU_BT_CPU_RST_B	0x00124
+#define RGU_BT_SEMA_RST_B	0x0015c
+#define RGU_BT_OFF_PWR_ACK	0x00424
+#define CFG_BT_PWRCTL		0x01208	/* bit 0: function enable */
+#define CONN2BT_SLP_CTL		0x01450	/* bus protection, bit 0: TX, bit 4: RX */
+#define CONN2BT_SLP_STATUS	0x01454	/* bit 23: TX, bit 22: RX */
+#define BT2CONN_SLP_CTL		0x01460
+#define BT2CONN_SLP_STATUS	0x01464
+#define CFG_BT_HOST_CSR_CLR	0x01600
+#define WT_SLP_TOP_CK_2		0x03128
+#define CFG_BT_EMI_CTL		0x11118
+#define BT_SW_IRQ_ACK		0x3f014
+#define HOST_BT_LPCTL		0x60030	/* 1: core may sleep, 2: must not, bit 2: its state */
+#define HOST_BT_IRQ_STAT	0x60034
+#define HOST_BT_IRQ_STAT2	0x6003c
+#define HOST_WAKEUP_BT		0x601a8
+#define HOST_BT_MON_OUT		0x60c00
+#define HOST_BT_MON_SEL		0x60c04
+#define SEMA_M1_OWN_REL(n)	(0x71200 + (n) * 4)
+
+/* offsets in the Bluetooth core */
+#define BT_MCCR			0x00100
+#define BT_MCCR_SET		0x00104
+#define BT_SW_DBG_CTL		0x0016c
+#define BT_IP_VERSION		0x12000
+#define BT_CKGEN0		0x12100
+#define BT_DLY_CHAIN_CTL	0x20284
+
+#define IP_VERSION_BT		0x02090000
+#define BT_ROM_DONE		0x1d1e
+
 #define MTK_SIP_CONSYS		MTK_SIP_SMC_CMD(0x534)
 #define SIP_CONSYS_EMI_REMAP	70
 
@@ -84,12 +121,14 @@
 struct consys {
 	struct device *dev;
 	void __iomem *base;
+	void __iomem *bt;
 	struct regmap *topckgen;
 	struct regulator_bulk_data supplies[3];
 	struct reset_controller_dev rcdev;
 	struct notifier_block pd_nb;
 	bool set_up;		/* the digital part, until its power domain goes off */
 	bool wifi_on;
+	bool bt_on;
 };
 
 static const char * const consys_supplies[] = { "vrfio18", "vcn33-1", "vcn33-2" };
@@ -134,6 +173,21 @@ static int consys_adie_write(struct consys *c, u32 addr, u32 val)
 	writel(val, c->base + RFSPI_TOP_WDAT);
 	udelay(1);
 	return readl_poll_timeout(c->base + RFSPI_STA, v, !(v & BIT(5)), 50, 5000);
+}
+
+/* the Bluetooth part of the radio chip has its own window */
+static int consys_adie_write_bt(struct consys *c, u32 addr, u32 val)
+{
+	u32 v;
+	int ret;
+
+	ret = readl_poll_timeout(c->base + RFSPI_STA, v, !(v & BIT(2)), 50, 5000);
+	if (ret)
+		return ret;
+	writel(0x4000 | addr, c->base + RFSPI_BT_ADDR);
+	writel(val, c->base + RFSPI_BT_WDAT);
+	udelay(1);
+	return readl_poll_timeout(c->base + RFSPI_STA, v, !(v & BIT(2)), 50, 5000);
 }
 
 struct consys_reg {
@@ -306,7 +360,7 @@ static void consys_afe_cal(struct consys *c)
 static int consys_adie_setup(struct consys *c, u32 id)
 {
 	static const u8 sw_cr[8] = { 0x04, 0x08, 0x0c, 0x10, 0x48, 0x4c, 0x50, 0x54 };
-	u32 v = 0;
+	u32 v = 0, efuse[8] = {}, rcal;
 	int i, ret;
 
 	writel(id, c->base + SW_CR_ADIE_ID);
@@ -314,11 +368,9 @@ static int consys_adie_setup(struct consys *c, u32 id)
 	udelay(20);
 	ret = ret ?: consys_adie_read(c, ADIE_EFUSE_CTL, &v);
 	for (i = 0; !ret && (v & 1) && i < 8; i++) {
-		u32 e = 0;
-
-		ret = consys_adie_read(c, ADIE_EFUSE_DATA(i), &e);
+		ret = consys_adie_read(c, ADIE_EFUSE_DATA(i), &efuse[i]);
 		if (!ret)
-			writel(e, c->base + SW_CR_ADIE_ID + sw_cr[i]);
+			writel(efuse[i], c->base + SW_CR_ADIE_ID + sw_cr[i]);
 	}
 
 	ret = ret ?: consys_adie_write(c, 0xa04, 0xffffffff);	/* Wi-Fi clock on */
@@ -332,6 +384,14 @@ static int consys_adie_setup(struct consys *c, u32 id)
 	ret = ret ?: consys_adie_write(c, 0x0c8, 0x64d34700);
 	ret = ret ?: consys_adie_write(c, 0xa10, 0);
 	writel(0x50b05a10, c->base + 0x40018);
+
+	/* resistor calibration of the Bluetooth part, if there is a valid one */
+	rcal = 0xa8;
+	if ((efuse[0] & BIT(31)) && !(efuse[2] & BIT(31)))
+		rcal = 0xa0 | ((efuse[0] >> 27) & 0xf);
+	ret = ret ?: consys_adie_write(c, ADIE_BT_CLK, 0xffffffff);
+	ret = ret ?: consys_adie_write_bt(c, ADIE_BT_RCAL, rcal);
+	ret = ret ?: consys_adie_write(c, ADIE_BT_CLK, 0);
 
 	return ret;
 }
@@ -517,6 +577,147 @@ static int consys_wifi_start(struct consys *c)
 	return ret;
 }
 
+static int consys_bt_protect(struct consys *c, bool on)
+{
+	static const struct { u32 ctl, status, en, ack; } step[] = {
+		{ CONN2BT_SLP_CTL, CONN2BT_SLP_STATUS, BIT(4), BIT(22) },
+		{ CONN2BT_SLP_CTL, CONN2BT_SLP_STATUS, BIT(0), BIT(23) },
+		{ BT2CONN_SLP_CTL, BT2CONN_SLP_STATUS, BIT(4), BIT(22) },
+		{ BT2CONN_SLP_CTL, BT2CONN_SLP_STATUS, BIT(0), BIT(23) },
+	};
+	int i, err, ret = 0;
+
+	for (i = 0; i < ARRAY_SIZE(step); i++) {
+		/* on in the reverse order of off */
+		int n = on ? ARRAY_SIZE(step) - 1 - i : i;
+		u32 v = readl(c->base + step[n].ctl) & ~step[n].en;
+
+		writel(on ? v | step[n].en : v, c->base + step[n].ctl);
+		err = consys_wait(c, step[n].status, !!(v & step[n].ack) == on, 50000,
+				  "Bluetooth bus protection");
+		ret = ret ?: err;
+		if (ret && !on)
+			break;
+	}
+
+	return ret;
+}
+
+static void consys_bt_stop(struct consys *c)
+{
+	static const struct consys_reg off[] = {
+		CLR(CFG_BT_PWRCTL, BIT(0)),
+		{ RGU_BT_PWR, 0xffff0080, RGU_BT_PWR_KEY },
+		CLR(RGU_BT_CPU_RST_B, BIT(0)),
+	};
+	/* what the core may have left requested */
+	static const struct consys_reg release[] = {
+		CLR(RGU_BT_SEMA_RST_B, BIT(0)),
+		SET(RGU_BT_SEMA_RST_B, BIT(0)),
+		SET(CFG_BT_EMI_CTL, BIT(0)),
+		CLR(CFG_BT_EMI_CTL, BIT(0)),
+		SET(CFG_BT_EMI_CTL, BIT(1)),
+		CLR(CFG_BT_EMI_CTL, BIT(1)),
+		CLR(CFG_BT_EMI_CTL, BIT(2)),
+		CLR(CFG_BT_EMI_CTL, BIT(3)),
+		SET(CFG_BT_EMI_CTL, BIT(5)),
+		CLR(CFG_BT_EMI_CTL, BIT(5)),
+		CLR(WT_SLP_TOP_CK_2, BIT(0)),
+	};
+	int i;
+
+	if (!c->bt_on)
+		return;
+
+	consys_bt_protect(c, true);
+	WRITE_TABLE(c, off);
+	fsleep(1000);
+	writel(0xf, c->base + BT_SW_IRQ_ACK);
+	for (i = 0; i <= 24; i++)
+		writel(1, c->base + SEMA_M1_OWN_REL(i));
+	WRITE_TABLE(c, release);
+	consys_wait(c, WT_SLP_TOP_CK_2, !(v & BIT(1)), 50000, "Bluetooth radio clock off");
+	writel(readl(c->base + HOST_WAKEUP_BT) & ~BIT(0), c->base + HOST_WAKEUP_BT);
+	c->bt_on = false;
+}
+
+/* switch the Bluetooth core on, start its boot ROM and keep it from sleeping */
+static int consys_bt_start(struct consys *c)
+{
+	static const struct consys_reg power[] = {
+		CLR(RGU_BT_CPU_RST_B, BIT(0)),
+		{ RGU_BT_PWR, 0xffff0080, RGU_BT_PWR_KEY | BIT(7) },
+	};
+	static const struct consys_reg run[] = {
+		{ HOST_BT_IRQ_STAT, ~0U, 1 },
+		{ HOST_BT_IRQ_STAT2, ~0U, 1 },
+		SET(RGU_BT_CPU_RST_B, BIT(0)),
+		{ HOST_BT_MON_SEL, 0x3fffff, 0 },
+	};
+	static const struct consys_reg own[] = {
+		{ BT_SW_IRQ_ACK, ~0U, 3 },
+		{ CFG_BT_HOST_CSR_CLR, ~0U, 0x3ff },
+		{ HOST_BT_LPCTL, ~0U, 2 },
+	};
+	u32 v;
+	int ret;
+
+	writel(readl(c->base + HOST_WAKEUP_BT) | BIT(0), c->base + HOST_WAKEUP_BT);
+	fsleep(1000);
+
+	c->bt_on = true;
+	WRITE_TABLE(c, power);
+	ret = consys_wait(c, HOST_PWR_STATES, (v & GENMASK(19, 18)) == BIT(18), 50000,
+			  "Bluetooth core power");
+	if (ret)
+		goto err;
+	writel(readl(c->base + CFG_BT_PWRCTL) | BIT(0), c->base + CFG_BT_PWRCTL);
+	ret = consys_wait(c, RGU_BT_OFF_PWR_ACK, (v & BIT(24)) && (v & BIT(0)), 50000,
+			  "Bluetooth core memory power");
+	/* no access to the core before this point, it would hang the bus */
+	ret = ret ?: consys_bt_protect(c, false);
+	if (ret)
+		goto err;
+	fsleep(400);
+
+	v = readl(c->bt + BT_IP_VERSION);
+	if (v != IP_VERSION_BT) {
+		dev_err(c->dev, "unknown Bluetooth core version %#010x\n", v);
+		ret = -ENODEV;
+		goto err;
+	}
+	writel(readl(c->bt + BT_MCCR) & ~BIT(31), c->bt + BT_MCCR);
+	writel(BIT(8) | BIT(5) | BIT(4), c->bt + BT_MCCR_SET);
+	v = readl(c->bt + BT_DLY_CHAIN_CTL) & ~GENMASK(19, 16);
+	writel(v | BIT(19), c->bt + BT_DLY_CHAIN_CTL);
+	writel(readl(c->bt + BT_CKGEN0) | BIT(2), c->bt + BT_CKGEN0);
+
+	v = readl(c->base + HOST_BT_MON_SEL) & GENMASK(31, 22);
+	writel(v | 0x300001, c->base + HOST_BT_MON_SEL);
+	ret = consys_wait(c, HOST_BT_MON_OUT, v & BIT(15), 50000, "Bluetooth core ready");
+	if (ret)
+		goto err;
+
+	WRITE_TABLE(c, run);
+	ret = readl_poll_timeout(c->bt + BT_SW_DBG_CTL, v, v == BT_ROM_DONE, 5000, 1000000);
+	if (ret) {
+		dev_err(c->dev, "Bluetooth boot ROM: %pe (%#010x)\n", ERR_PTR(ret), v);
+		goto err;
+	}
+
+	WRITE_TABLE(c, own);
+	ret = consys_wait(c, HOST_BT_LPCTL, !(v & BIT(2)), 100000, "Bluetooth core wake-up");
+	if (ret)
+		goto err;
+	writel(1, c->base + HOST_BT_IRQ_STAT);
+
+	return 0;
+
+err:
+	consys_bt_stop(c);
+	return ret;
+}
+
 /*
  * The consumers are the child devices, which keep the subsystem on while they use their line; one
  * that is asserted after the subsystem went off has nothing left to do.
@@ -525,7 +726,10 @@ static int consys_reset_assert(struct reset_controller_dev *rcdev, unsigned long
 {
 	struct consys *c = container_of(rcdev, struct consys, rcdev);
 
-	consys_wifi_stop(c);
+	if (id == MT6878_CONSYS_RST_BT)
+		consys_bt_stop(c);
+	else
+		consys_wifi_stop(c);
 
 	return 0;
 }
@@ -537,7 +741,7 @@ static int consys_reset_deassert(struct reset_controller_dev *rcdev, unsigned lo
 	if (!pm_runtime_active(c->dev))
 		return -EAGAIN;
 
-	return consys_wifi_start(c);
+	return id == MT6878_CONSYS_RST_BT ? consys_bt_start(c) : consys_wifi_start(c);
 }
 
 static const struct reset_control_ops consys_reset_ops = {
@@ -569,6 +773,7 @@ static int consys_runtime_suspend(struct device *dev)
 {
 	struct consys *c = dev_get_drvdata(dev);
 
+	consys_bt_stop(c);
 	consys_wifi_stop(c);
 	writel(readl(c->base + CFG_ON_ADIE_CTL) & ~BIT(0), c->base + CFG_ON_ADIE_CTL);
 
@@ -593,6 +798,10 @@ static int consys_probe(struct platform_device *pdev)
 	c->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(c->base))
 		return PTR_ERR(c->base);
+
+	c->bt = devm_platform_ioremap_resource(pdev, 1);
+	if (IS_ERR(c->bt))
+		return PTR_ERR(c->bt);
 
 	for (i = 0; i < ARRAY_SIZE(c->supplies); i++)
 		c->supplies[i].supply = consys_supplies[i];

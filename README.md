@@ -365,7 +365,7 @@ a proprietary blob or a driver nobody has written yet).
 | GPU (Mali-G615) | vendor Mali driver through libhybris | mainline `panthor` and Mesa (Panfrost), MT6878 support in `mainline/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c` and `mainline/drivers/mailbox/mtk-gpueb-mailbox.c` | needs Mesa 26.3 or newer; cache sync for simpledrm in `mainline/apply-to-tree.sh`; Vulkan not tested | renders the shell and a SuperTuxKart race on 7.3 (run 96) |
 | Display path | vendor composer HAL over DRM, wlroots hwcomposer backend | mainline DRM and KMS on the MediaTek display | MT6878 support in mainline's `mediatek-drm` | open |
 | Modem (CCCI) | vendor `ccci` kernel modules, `ccci_mdinit` in the container | a mainline modem driver | proprietary protocol and firmware; `tetris_mdtty` is ours | blocked |
-| Wi-Fi and Bluetooth (connac2, conninfra) | vendor `connectivity/*` modules, `/dev/wmtWifi`, `/dev/stpbt` | Wi-Fi through mainline's `mt7921` (same register map), Bluetooth open | out-of-tree vendor code; the NVRAM handoff in `initramfs/init` is specific to it | Wi-Fi works on 7.3 as a station and as a hotspot (runs 100–106): 2.4 GHz with WPA2, restart after a firmware crash and suspend (`pm_test`, no real sleep) tested; 5 GHz networks are found but connecting to one is not tested; hotspot tested with one client on 2.4 GHz (WPA2, 3.7 MB/s), not through NetworkManager yet. Bluetooth open |
+| Wi-Fi and Bluetooth (connac2, conninfra) | vendor `connectivity/*` modules, `/dev/wmtWifi`, `/dev/stpbt` | Wi-Fi through mainline's `mt7921` (same register map), Bluetooth through our own `btmt6878` | out-of-tree vendor code; the NVRAM handoff in `initramfs/init` is specific to it | Wi-Fi works on 7.3 as a station and as a hotspot (runs 100–106): 2.4 GHz with WPA2, restart after a firmware crash and suspend (`pm_test`, no real sleep) tested; 5 GHz networks are found but connecting to one is not tested; hotspot tested with one client on 2.4 GHz (WPA2, 3.7 MB/s), not through NetworkManager yet. Bluetooth works on 7.3 (runs 107–109): scans, an LE connection, beside Wi-Fi, restart after a firmware crash, suspend (`pm_test`); pairing and audio are not tested |
 | GNSS | vendor `gps` modules, Android `mnld` | mainline GNSS support | blob-based | blocked |
 | Fingerprint | Goodix HAL with TEE (Trustonic) | mainline driver | TEE dependency | blocked |
 | Camera | vendor `mtkcam` and camera HAL | mainline MediaTek ISP support | large, proprietary 3A algorithms | blocked |
@@ -373,7 +373,7 @@ a proprietary blob or a driver nobody has written yet).
 | Boot and partitions | vendor `boot`, `vendor_boot`, LK, A/B slots | the same boot chain on 7.x | the initramfs and NVRAM steps stay | open |
 
 **Bottom line:** a mainline 7.x kernel can boot the phone only when the blocked rows are solved or still
-handled by the Halium container. Today the modem, Wi-Fi, Bluetooth, camera and GNSS depend on vendor
+handled by the Halium container. Today the modem, Wi-Fi, Bluetooth, camera and GNSS of the installed system depend on vendor
 kernel code. The container and the vendor modules are therefore still part of the plan.
 
 ## Risks

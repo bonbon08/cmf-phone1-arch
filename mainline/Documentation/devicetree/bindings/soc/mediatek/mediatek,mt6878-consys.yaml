@@ -20,7 +20,9 @@ properties:
     const: mediatek,mt6878-consys
 
   reg:
-    maxItems: 1
+    items:
+      - description: the subsystem
+      - description: the Bluetooth core
 
   power-domains:
     maxItems: 1
@@ -51,6 +53,9 @@ properties:
   ranges: true
 
 patternProperties:
+  "^bluetooth@[0-9a-f]+$":
+    $ref: /schemas/net/bluetooth/mediatek,mt6878-bluetooth.yaml#
+
   "^wifi@[0-9a-f]+$":
     $ref: /schemas/net/wireless/mediatek,mt76.yaml#
 
@@ -82,7 +87,7 @@ examples:
 
         consys: consys@18000000 {
             compatible = "mediatek,mt6878-consys";
-            reg = <0 0x18000000 0 0x700000>;
+            reg = <0 0x18000000 0 0x700000>, <0 0x18800000 0 0x30000>;
             power-domains = <&spm MT6878_POWER_DOMAIN_CONN>;
             mediatek,topckgen = <&topckgen>;
             vrfio18-supply = <&vrfio18>;
@@ -100,6 +105,14 @@ examples:
                 resets = <&consys MT6878_CONSYS_RST_WIFI>;
                 reset-names = "consys";
                 memory-region = <&wifi_dma_mem>;
+            };
+
+            bluetooth@1803f000 {
+                compatible = "mediatek,mt6878-bluetooth";
+                reg = <0 0x1803f000 0 0x100>;
+                interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH>;
+                resets = <&consys MT6878_CONSYS_RST_BT>;
+                memory-region = <&consys_mem>;
             };
         };
     };

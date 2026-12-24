@@ -323,6 +323,16 @@ Als Hotspot sendet die Firmware die Beacons selbst, der Treiber gibt ihr den Inh
 Gerät, das sie gerade erst einrichtet, verwirft sie; deshalb wartet der Treiber auf ihre Antwort,
 bevor die Anmeldung bestätigt wird. Getestet mit einem Gerät, noch nicht über NetworkManager.
 
+Bluetooth hat einen kleinen eigenen Treiber, `mainline/drivers/bluetooth/btmt6878.c`, denn Mainlines
+MediaTek-Treiber kennen nur Chips an USB, SDIO oder einer seriellen Leitung. Hier teilt sich der
+Kern Speicher mit dem Kernel: HCI-Pakete laufen durch zwei Ringe hinter der Firmware, und je ein
+Register pro Seite dient als Klingel. Eingeschaltet wird der Kern vom Treiber des Funkteils. Der
+Controller hat keine eigene Adresse: Der Dienst `tetris-bt-addr@hci0`, den eine udev-Regel startet,
+liest die Adresse des Handys aus `nvdata` (`APCFG/APRDEB/BT_Addr`) und gibt sie dem Kernel. Die
+Brücke `tetris-bt-bridge` braucht es dort nicht. Getestet sind Suche, eine LE-Verbindung, Betrieb neben WLAN,
+ein Firmware-Absturz und Standby (`pm_test`), nicht aber Kopplung und Ton.
+
+
 Die GPU läuft mit Mainlines `panthor`: Ihre Firmware (GPUEB) schaltet Strom und
 Takt, unser Baum ergänzt den MT6878 in den zwei Treibern, die mit ihr reden. Mesa unterstützt die
 Mali-G615 ab 26.3. simpledrm kopiert die Bilder der GPU mit der CPU, deshalb ergänzt
