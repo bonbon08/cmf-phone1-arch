@@ -85,6 +85,15 @@
 		};
 
 		/*
+		 * The memory the Wi-Fi core may access, as the bootloader reserves and opens it
+		 * (mblock-*-wifi-reserve-memory_dma), but mapped: bounce buffers need that.
+		 */
+		wifi_dma_mem: wifi-dma@86b00000 {
+			compatible = "restricted-dma-pool";
+			reg = <0 0x86b00000 0 0x1400000>;
+		};
+
+		/*
 		 * Copy of the chip's efuse data. Reading the efuses themselves hangs the bus
 		 * (firmware only), the bootloader hands the data over in its own device tree;
 		 * the boot shim puts it into the last page of the framebuffer's reservation,
@@ -236,4 +245,30 @@
 &i2c6 {
 	status = "okay";
 	clock-frequency = <400000>;
+};
+
+&consys {
+	pinctrl-names = "default";
+	pinctrl-0 = <&consys_pins>;
+	vrfio18-supply = <&mt6363_vrfio18>;
+	vcn33-1-supply = <&mt6369_vcn33_1>;
+	vcn33-2-supply = <&mt6369_vcn33_2>;
+	status = "okay";
+};
+
+&consys_wifi {
+	memory-region = <&wifi_dma_mem>;
+};
+
+&pio {
+	/* lines between the SoC and the radio chip MT6631; function 1 is CONN_* on all of them */
+	consys_pins: consys-pins {
+		pins-lines {
+			pinmux = <(MTK_PIN_NO(172) | 1)>, <(MTK_PIN_NO(173) | 1)>,
+				 <(MTK_PIN_NO(174) | 1)>, <(MTK_PIN_NO(175) | 1)>,
+				 <(MTK_PIN_NO(176) | 1)>, <(MTK_PIN_NO(177) | 1)>,
+				 <(MTK_PIN_NO(178) | 1)>, <(MTK_PIN_NO(179) | 1)>,
+				 <(MTK_PIN_NO(180) | 1)>;
+		};
+	};
 };

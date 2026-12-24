@@ -12,10 +12,10 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..9bae02e26
+index 000000000..4e44716e3
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,274 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
@@ -100,6 +100,15 @@ index 000000000..9bae02e26
 +		gpueb-log@7fe74000 {
 +			reg = <0 0x7fe74000 0 0x17c000>;
 +			no-map;
++		};
++
++		/*
++		 * The memory the Wi-Fi core may access, as the bootloader reserves and opens it
++		 * (mblock-*-wifi-reserve-memory_dma), but mapped: bounce buffers need that.
++		 */
++		wifi_dma_mem: wifi-dma@86b00000 {
++			compatible = "restricted-dma-pool";
++			reg = <0 0x86b00000 0 0x1400000>;
 +		};
 +
 +		/*
@@ -254,6 +263,32 @@ index 000000000..9bae02e26
 +&i2c6 {
 +	status = "okay";
 +	clock-frequency = <400000>;
++};
++
++&consys {
++	pinctrl-names = "default";
++	pinctrl-0 = <&consys_pins>;
++	vrfio18-supply = <&mt6363_vrfio18>;
++	vcn33-1-supply = <&mt6369_vcn33_1>;
++	vcn33-2-supply = <&mt6369_vcn33_2>;
++	status = "okay";
++};
++
++&consys_wifi {
++	memory-region = <&wifi_dma_mem>;
++};
++
++&pio {
++	/* lines between the SoC and the radio chip MT6631; function 1 is CONN_* on all of them */
++	consys_pins: consys-pins {
++		pins-lines {
++			pinmux = <(MTK_PIN_NO(172) | 1)>, <(MTK_PIN_NO(173) | 1)>,
++				 <(MTK_PIN_NO(174) | 1)>, <(MTK_PIN_NO(175) | 1)>,
++				 <(MTK_PIN_NO(176) | 1)>, <(MTK_PIN_NO(177) | 1)>,
++				 <(MTK_PIN_NO(178) | 1)>, <(MTK_PIN_NO(179) | 1)>,
++				 <(MTK_PIN_NO(180) | 1)>;
++		};
++	};
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-thermal.dtsi b/arch/arm64/boot/dts/mediatek/mt6878-thermal.dtsi
 new file mode 100644
@@ -787,10 +822,10 @@ index 000000000..8172e80de
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..43f51067b
+index 000000000..f891997f6
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,667 @@
+@@ -0,0 +1,704 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -809,6 +844,7 @@ index 000000000..43f51067b
 +
 +#include <dt-bindings/clock/mediatek,mt6878-clk.h>
 +#include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/power/mediatek,mt6878-power.h>
 +#include <dt-bindings/interrupt-controller/irq.h>
 +#include <dt-bindings/gpio/gpio.h>
 +#include <dt-bindings/phy/phy.h>
@@ -1456,6 +1492,42 @@ index 000000000..43f51067b
 +			#size-cells = <0>;
 +			status = "disabled";
 +		};
++
++		/* the radios: Wi-Fi, Bluetooth, GNSS, FM (digital part; the radio chip is separate) */
++		consys: consys@18000000 {
++			compatible = "mediatek,mt6878-consys";
++			reg = <0 0x18000000 0 0x700000>;
++			power-domains = <&spm MT6878_POWER_DOMAIN_CONN>;
++			#address-cells = <2>;
++			#size-cells = <2>;
++			ranges;
++			status = "disabled";
++
++			/* an MT7921 core; it reaches only the memory the bootloader opened for it */
++			consys_wifi: wifi@18000000 {
++				compatible = "mediatek,mt6878-wifi";
++				reg = <0 0x18000000 0 0x700000>;
++				interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>;
++			};
++		};
++
++		scpsys: syscon@1c001000 {
++			compatible = "mediatek,mt6878-scpsys", "syscon", "simple-mfd";
++			reg = <0 0x1c001000 0 0x1000>;
++
++			spm: power-controller {
++				compatible = "mediatek,mt6878-power-controller";
++				access-controllers = <&infracfg_ao>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++				#power-domain-cells = <1>;
++
++				power-domain@0 {
++					reg = <MT6878_POWER_DOMAIN_CONN>;
++					#power-domain-cells = <0>;
++				};
++			};
++		};
 +	};
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-aw88261-speaker.dtsi b/arch/arm64/boot/dts/mediatek/tetris-aw88261-speaker.dtsi
@@ -1732,10 +1804,10 @@ index 000000000..72e9a92f5
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi b/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi
 new file mode 100644
-index 000000000..055ac90ef
+index 000000000..aeea29294
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,96 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * CMF Phone 1 (Tetris): the MT6363 (main) and MT6369 (second) PMICs on SPMI, slave IDs 4
@@ -1792,6 +1864,11 @@ index 000000000..055ac90ef
 +				regulator-name = "vufs18";
 +				regulator-always-on;
 +			};
++
++			/* radio chip MT6631: I/O; no limits, it keeps the calibrated 1.82 V */
++			mt6363_vrfio18: vrf-io18 {
++				regulator-name = "vrfio18";
++			};
 +		};
 +	};
 +
@@ -1810,6 +1887,19 @@ index 000000000..055ac90ef
 +				regulator-name = "vtp";
 +				regulator-min-microvolt = <3000000>;
 +				regulator-max-microvolt = <3000000>;
++			};
++
++			/* radio chip MT6631: Wi-Fi/Bluetooth and FM/GNSS */
++			mt6369_vcn33_1: vcn33-1 {
++				regulator-name = "vcn33-1";
++				regulator-min-microvolt = <3300000>;
++				regulator-max-microvolt = <3300000>;
++			};
++
++			mt6369_vcn33_2: vcn33-2 {
++				regulator-name = "vcn33-2";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
 +			};
 +		};
 +	};
@@ -1839,10 +1929,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..4cf4e2048
+index 000000000..ae201b7c3
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,82 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -1921,3 +2011,7 @@ index 000000000..4cf4e2048
 +CONFIG_MTK_GPUEB_MBOX=y
 +CONFIG_MTK_MFG_PM_DOMAIN=y
 +CONFIG_DRM_PANTHOR=m
++# Wi-Fi: the MT7921 core in the SoC (modules)
++CONFIG_MT7921E=m
++CONFIG_MT7921_SOC=y
++CONFIG_DMA_RESTRICTED_POOL=y

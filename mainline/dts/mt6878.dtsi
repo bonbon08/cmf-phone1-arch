@@ -16,6 +16,7 @@
 
 #include <dt-bindings/clock/mediatek,mt6878-clk.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/power/mediatek,mt6878-power.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/phy/phy.h>
@@ -662,6 +663,42 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
+		};
+
+		/* the radios: Wi-Fi, Bluetooth, GNSS, FM (digital part; the radio chip is separate) */
+		consys: consys@18000000 {
+			compatible = "mediatek,mt6878-consys";
+			reg = <0 0x18000000 0 0x700000>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_CONN>;
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
+			status = "disabled";
+
+			/* an MT7921 core; it reaches only the memory the bootloader opened for it */
+			consys_wifi: wifi@18000000 {
+				compatible = "mediatek,mt6878-wifi";
+				reg = <0 0x18000000 0 0x700000>;
+				interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>;
+			};
+		};
+
+		scpsys: syscon@1c001000 {
+			compatible = "mediatek,mt6878-scpsys", "syscon", "simple-mfd";
+			reg = <0 0x1c001000 0 0x1000>;
+
+			spm: power-controller {
+				compatible = "mediatek,mt6878-power-controller";
+				access-controllers = <&infracfg_ao>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				#power-domain-cells = <1>;
+
+				power-domain@0 {
+					reg = <MT6878_POWER_DOMAIN_CONN>;
+					#power-domain-cells = <0>;
+				};
+			};
 		};
 	};
 };
