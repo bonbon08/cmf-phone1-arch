@@ -362,10 +362,8 @@ by `initramfs/init` right before the vendor module it replaces.
      (ping times as before), playback and microphone.
      Gain: small, about 18 of 390 mW, close to the noise of the measurement (system power as
      charger input minus battery, idle with display).
-     The firmware refuses these states at first (hundreds of thousands of refusals until some 15 to 25 s
-     after the start, then almost none); cause open.
-     On the **vendor kernel the CPUs never get into any of these states** (`usage` 0, only
-     refusals, 24 Dec); cause open, maybe the same.
+     The firmware refuses these states for the first 30 s or so after the start (hundreds of thousands
+     of refusals, then almost none). The vendor kernel shows the same, so it is not our set-up.
      Next: the deeper states (`mcusysoff` 0x02010007, `system-vcore` 0x020100ff, `s2idle` 0x020180ff),
      which probably need the vendor's set-up of SPM and MCUPM; then allow sleep in the rootfs.
   13. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
