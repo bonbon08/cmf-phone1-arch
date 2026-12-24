@@ -12,10 +12,10 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..4e44716e3
+index 000000000..0eb296f26
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,281 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
@@ -282,11 +282,18 @@ index 000000000..4e44716e3
 +	/* lines between the SoC and the radio chip MT6631; function 1 is CONN_* on all of them */
 +	consys_pins: consys-pins {
 +		pins-lines {
-+			pinmux = <(MTK_PIN_NO(172) | 1)>, <(MTK_PIN_NO(173) | 1)>,
-+				 <(MTK_PIN_NO(174) | 1)>, <(MTK_PIN_NO(175) | 1)>,
++			pinmux = <(MTK_PIN_NO(172) | 1)>, <(MTK_PIN_NO(174) | 1)>,
 +				 <(MTK_PIN_NO(176) | 1)>, <(MTK_PIN_NO(177) | 1)>,
 +				 <(MTK_PIN_NO(178) | 1)>, <(MTK_PIN_NO(179) | 1)>,
 +				 <(MTK_PIN_NO(180) | 1)>;
++			drive-strength = <4>;
++		};
++
++		/* data of the top part and of Bluetooth */
++		pins-data {
++			pinmux = <(MTK_PIN_NO(173) | 1)>, <(MTK_PIN_NO(175) | 1)>;
++			drive-strength = <4>;
++			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 +		};
 +	};
 +};
@@ -822,10 +829,10 @@ index 000000000..8172e80de
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..f891997f6
+index 000000000..f608cd498
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,704 @@
+@@ -0,0 +1,709 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -845,6 +852,7 @@ index 000000000..f891997f6
 +#include <dt-bindings/clock/mediatek,mt6878-clk.h>
 +#include <dt-bindings/interrupt-controller/arm-gic.h>
 +#include <dt-bindings/power/mediatek,mt6878-power.h>
++#include <dt-bindings/reset/mediatek,mt6878-consys.h>
 +#include <dt-bindings/interrupt-controller/irq.h>
 +#include <dt-bindings/gpio/gpio.h>
 +#include <dt-bindings/phy/phy.h>
@@ -1042,7 +1050,7 @@ index 000000000..f891997f6
 +
 +		/* clock controllers (drivers/clk/mediatek/clk-mt6878-*.c) */
 +		topckgen: clock-controller@10000000 {
-+			compatible = "mediatek,mt6878-topckgen";
++			compatible = "mediatek,mt6878-topckgen", "syscon";
 +			reg = <0 0x10000000 0 0x1000>;
 +			#clock-cells = <1>;
 +		};
@@ -1498,6 +1506,8 @@ index 000000000..f891997f6
 +			compatible = "mediatek,mt6878-consys";
 +			reg = <0 0x18000000 0 0x700000>;
 +			power-domains = <&spm MT6878_POWER_DOMAIN_CONN>;
++			mediatek,topckgen = <&topckgen>;
++			#reset-cells = <1>;
 +			#address-cells = <2>;
 +			#size-cells = <2>;
 +			ranges;
@@ -1505,9 +1515,11 @@ index 000000000..f891997f6
 +
 +			/* an MT7921 core; it reaches only the memory the bootloader opened for it */
 +			consys_wifi: wifi@18000000 {
-+				compatible = "mediatek,mt6878-wifi";
++				compatible = "mediatek,mt6878-wmac";
 +				reg = <0 0x18000000 0 0x700000>;
 +				interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>;
++				resets = <&consys MT6878_CONSYS_RST_WIFI>;
++				reset-names = "consys";
 +			};
 +		};
 +
@@ -1929,10 +1941,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..ae201b7c3
+index 000000000..9e14fe386
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,85 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -2011,7 +2023,10 @@ index 000000000..ae201b7c3
 +CONFIG_MTK_GPUEB_MBOX=y
 +CONFIG_MTK_MFG_PM_DOMAIN=y
 +CONFIG_DRM_PANTHOR=m
-+# Wi-Fi: the MT7921 core in the SoC (modules)
++# Wi-Fi: the MT7921 core in the SoC (modules) and the radio subsystem around it
++CONFIG_MTK_MT6878_CONSYS=m
 +CONFIG_MT7921E=m
 +CONFIG_MT7921_SOC=y
 +CONFIG_DMA_RESTRICTED_POOL=y
++# suspend tests without sleeping (/sys/power/pm_test)
++CONFIG_PM_DEBUG=y

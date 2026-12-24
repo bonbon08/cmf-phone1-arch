@@ -205,7 +205,9 @@ void mt7921_soc_nvram_load(struct mt792x_dev *dev)
 	struct mt7921_soc *soc = mt7921_soc(&dev->mt76);
 	int ret;
 
-	ret = firmware_request_nowarn(&soc->nvram, MT_SOC_NVRAM_FILE, dev->mt76.dev);
+	/* kept for the next start, which can be at the resume from suspend */
+	ret = soc->nvram ? 0 : firmware_request_nowarn(&soc->nvram, MT_SOC_NVRAM_FILE,
+						       dev->mt76.dev);
 	if (!ret && soc->nvram->size <= NVRAM_TAGS) {
 		mt7921_soc_nvram_release(dev);
 		ret = -EINVAL;

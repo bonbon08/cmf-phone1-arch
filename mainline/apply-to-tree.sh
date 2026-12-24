@@ -35,6 +35,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c \
          drivers/pmdomain/mediatek/mt6878-pm-domains.h \
          drivers/input/keyboard/mtk-pmic-keys.c \
+         drivers/soc/mediatek/mt6878-consys.c \
          drivers/net/wireless/mediatek/mt76/mt7921/soc.c \
          drivers/net/wireless/mediatek/mt76/mt7921/soc.h \
          drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c \
@@ -42,6 +43,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          include/linux/regulator/mt6369-regulator.h \
          include/dt-bindings/clock/mediatek,mt6878-clk.h \
          include/dt-bindings/power/mediatek,mt6878-power.h \
+         include/dt-bindings/reset/mediatek,mt6878-consys.h \
          include/dt-bindings/iio/adc/mediatek,mt6375-adc.h \
          Documentation/devicetree/bindings/input/richtek,rt6010-haptic.yaml \
          Documentation/devicetree/bindings/leds/ti,lm3644.yaml \
@@ -49,6 +51,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          Documentation/devicetree/bindings/regulator/mediatek,mt6369-regulator.yaml \
          Documentation/devicetree/bindings/thermal/mediatek,mt6878-lvts.yaml \
          Documentation/devicetree/bindings/power/mediatek,mt6878-gpufreq.yaml \
+         Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6878-consys.yaml \
          Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml; do
     install -Dm644 "$M/$f" "$T/$f"
 done
@@ -399,6 +402,27 @@ insert("drivers/phy/mediatek/phy-mtk-xsphy.c",
        "\t\t\t   P2D_RG_XCVRSEL | P2D_RG_TERMSEL);\n",
        after=True)
 
+kconfig("drivers/soc/mediatek", "MTK_DEVAPC", "MTK_MT6878_CONSYS", '''\
+\ttristate "MediaTek MT6878 radio subsystem"
+\tdepends on ARCH_MEDIATEK || COMPILE_TEST
+\tdepends on HAVE_ARM_SMCCC && OF
+\tselect MFD_SYSCON
+\tselect RESET_CONTROLLER
+\thelp
+\t  Say Y or M for the subsystem with the Wi-Fi, Bluetooth, GNSS and
+\t  FM cores of the MT6878 (Dimensity 7300). This driver switches it
+\t  and its radio chip on; the cores have drivers of their own.
+
+\t  To compile this driver as a module, choose M here: the module
+\t  will be called mt6878-consys.
+''')
+make("drivers/soc/mediatek", "obj-$(CONFIG_MTK_DEVAPC) += mtk-devapc.o",
+     "obj-$(CONFIG_MTK_MT6878_CONSYS) += mt6878-consys.o")
+
+# without these the driver refuses drive-strength in the device tree
+insert("drivers/pinctrl/mediatek/pinctrl-mt6878.c", "\t.adv_drive_get = mtk_pinconf_adv_drive_get,\n",
+       "\t.drive_set = mtk_pinconf_drive_set_rev1,\n\t.drive_get = mtk_pinconf_drive_get_rev1,\n")
+
 # mt7921: the same Wi-Fi core inside the SoC (mt7921/soc.c, part of mt7921e as the SoC front end
 # of mt7915e is). Its firmware is in memory already, the rings are laid out as on the MT7902
 W = "drivers/net/wireless/mediatek/mt76"
@@ -459,7 +483,7 @@ insert(f"{W}/mt792x.h", "\tbool skip_wpdma_reinit:1;\n",
 replace(f"{W}/mt792x_dma.c",
         "\t} else if (is_mt7902(&dev->mt76)) {\n\t\t/* rx ring */",
         "\t} else if (is_mt7902(&dev->mt76) || dev->is_soc) {\n\t\t/* rx ring */")
-# no runtime power management yet: the CONNSYS side of the sleep is missing
+# runtime power management can be switched on in debugfs; from the start on it is not reliable yet
 replace(f"{W}/mt7921/init.c", "\t    !is_mt7902(&dev->mt76)) {\n", "\t    !is_mt7902(&dev->mt76) && !dev->is_soc) {\n")
 replace(f"{W}/mt7921/init.c",
         "\tret = mt7921_mcu_set_eeprom(dev);\n\tif (ret)\n\t\tgoto out;\n",
@@ -469,17 +493,101 @@ replace(f"{W}/mt7921/init.c",
         "\t\tif (ret)\n"
         "\t\t\tgoto out;\n"
         "\t}\n")
+insert("Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml",
+       "      - mediatek,mt7628-wmac\n", "      - mediatek,mt6878-wmac\n")
+# the parent resets the core, before the DMA is set up again
+replace(f"{W}/mt792x_dma.c",
+        "int mt792x_wfsys_reset(struct mt792x_dev *dev)\n{\n",
+        "int mt792x_wfsys_reset(struct mt792x_dev *dev)\n{\n"
+        "\tif (dev->is_soc)\n\t\treturn 0;\t/* done already, through its reset line */\n\n")
 # the error code of request_firmware() ended up as capability bits
 replace(f"{W}/mt792x_core.c",
         "\twiphy->max_scan_ie_len = MT76_CONNAC_SCAN_IE_LEN;\n",
-        "\t/* the firmware of the phones needs other commands for access points and Wi-Fi Direct */\n"
+        "\t/* Wi-Fi Direct needs other commands with the firmware of the phones */\n"
         "\tif (dev->is_soc) {\n"
-        "\t\twiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);\n"
-        "\t\twiphy->iface_combinations = NULL;\n"
-        "\t\twiphy->n_iface_combinations = 0;\n"
+        "\t\twiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |\n"
+        "\t\t\t\t\t BIT(NL80211_IFTYPE_AP);\n"
+        "\t\twiphy->iface_combinations = if_comb_soc;\n"
+        "\t\twiphy->n_iface_combinations = ARRAY_SIZE(if_comb_soc);\n"
         "\t}\n"
         "\n"
         "\twiphy->max_scan_ie_len = MT76_CONNAC_SCAN_IE_LEN;\n")
+replace(f"{W}/mt792x_core.c",
+        "static const struct ieee80211_iface_limit if_limits_chanctx_mcc[] = {\n",
+        "static const struct ieee80211_iface_limit if_limits_soc[] = {\n"
+        "\t{\n"
+        "\t\t.max = 1,\n"
+        "\t\t.types = BIT(NL80211_IFTYPE_STATION)\n"
+        "\t},\n"
+        "\t{\n"
+        "\t\t.max = 1,\n"
+        "\t\t.types = BIT(NL80211_IFTYPE_AP)\n"
+        "\t}\n"
+        "};\n"
+        "\n"
+        "static const struct ieee80211_iface_combination if_comb_soc[] = {\n"
+        "\t{\n"
+        "\t\t.limits = if_limits_soc,\n"
+        "\t\t.n_limits = ARRAY_SIZE(if_limits_soc),\n"
+        "\t\t.max_interfaces = 2,\n"
+        "\t\t.num_different_channels = 1,\n"
+        "\t\t.beacon_int_infra_match = true,\n"
+        "\t},\n"
+        "};\n"
+        "\n"
+        "static const struct ieee80211_iface_limit if_limits_chanctx_mcc[] = {\n")
+replace(f"{W}/mt7921/main.c",
+        "\t\tcase NL80211_IFTYPE_STATION:\n"
+        "\t\tcase NL80211_IFTYPE_AP:\n"
+        "\t\t\tbreak;\n"
+        "\t\tdefault:\n"
+        "\t\t\tcontinue;\n"
+        "\t\t}\n"
+        "\n"
+        "\t\tdata[idx].types_mask = BIT(i);\n",
+        "\t\tcase NL80211_IFTYPE_STATION:\n"
+        "\t\t\tbreak;\n"
+        "\t\tcase NL80211_IFTYPE_AP:\n"
+        "\t\t\t/* the SoC firmware wants more HE parameters than it gets */\n"
+        "\t\t\tif (container_of(phy, struct mt792x_dev, phy)->is_soc)\n"
+        "\t\t\t\tcontinue;\n"
+        "\t\t\tbreak;\n"
+        "\t\tdefault:\n"
+        "\t\t\tcontinue;\n"
+        "\t\t}\n"
+        "\n"
+        "\t\tdata[idx].types_mask = BIT(i);\n")
+replace(f"{W}/mt7921/mt7921.h",
+        "\tMT7921_ROC_REQ_ROC,\n"
+        "\tMT7921_ROC_REQ_NUM\n",
+        "\tMT7921_ROC_REQ_ROC,\n"
+        "\tMT7921_ROC_REQ_AP = 3,\t/* SoC only: an access point starts */\n"
+        "\tMT7921_ROC_REQ_NUM\n")
+replace(f"{W}/mt7921/main.c",
+        "\tmt792x_mutex_acquire(dev);\n"
+        "\n"
+        "\terr = mt76_connac_mcu_uni_add_bss(phy->mt76, vif, &mvif->sta.deflink.wcid,\n"
+        "\t\t\t\t\t  true, mvif->bss_conf.mt76.ctx);\n"
+        "\tif (err)\n"
+        "\t\tgoto out;\n"
+        "\n"
+        "\terr = mt7921_mcu_set_bss_pm(dev, vif, true);\n",
+        "\tmt792x_mutex_acquire(dev);\n"
+        "\n"
+        "\t/* the SoC firmware does not go to the channel of an access point by itself */\n"
+        "\tif (dev->is_soc) {\n"
+        "\t\terr = mt7921_set_roc(phy, mvif, mvif->bss_conf.mt76.ctx->def.chan,\n"
+        "\t\t\t\t     200, MT7921_ROC_REQ_AP);\n"
+        "\t\tif (err)\n"
+        "\t\t\tgoto out;\n"
+        "\t}\n"
+        "\n"
+        "\terr = mt76_connac_mcu_uni_add_bss(phy->mt76, vif, &mvif->sta.deflink.wcid,\n"
+        "\t\t\t\t\t  true, mvif->bss_conf.mt76.ctx);\n"
+        "\tif (err)\n"
+        "\t\tgoto out;\n"
+        "\n"
+        "\terr = mt7921_mcu_set_bss_pm(dev, vif, true);\n")
 replace(f"{W}/mt7921/init.c",
         "\t/* enable hardware rx header translation */\n"
         "\tmt76_set(dev, MT_MDP_DCR0, MT_MDP_DCR0_RX_HDR_TRANS_EN);\n",

@@ -302,7 +302,7 @@ Temperatursensoren (`mt6878-lvts.c`, liest nur: Die Firmware betreibt sie) sowie
 Lautstärketasten funktionieren ebenfalls. Schreiben auf UFS ist nicht getestet; Display-Pfad und
 Modem fehlen noch.
 
-WLAN funktioniert als Client (getestet auf 2,4 GHz mit WPA2) mit Mainlines `mt7921`, das in
+WLAN funktioniert als Client und als Hotspot (beides getestet auf 2,4 GHz mit WPA2) mit Mainlines `mt7921`, das in
 `mt7921/soc*.c` einen Plattformteil bekommt. Der Kern ist der des MT7921, hängt aber am Bus des
 SoC, und drei Dinge sind anders. Die Firmware hat schon der Bootloader geladen, der Treiber startet
 sie nur. Diese Firmware kennt nur MediaTeks älteren Befehlssatz, deshalb übersetzt `soc_mcu.c` die
@@ -310,9 +310,18 @@ Befehle von mt76. Und die Kalibrierdaten des Funkteils kommen von der Partition 
 Handys: Der Treiber lädt die Datei `APCFG/APRDEB/WIFI` von dort als Firmware
 `mediatek/mt6878_wifi_nvram.bin` (`soc_nvram.c`; darin steht auch die MAC-Adresse). Ohne sie läuft
 WLAN unkalibriert und findet keine 5-GHz-Netze. Die Datei gehört zu genau einem Handy und liegt
-deshalb nicht in diesem Repository; das Test-Initramfs kopiert sie in das RAM-Overlay.
-Eingeschaltet wird der Funkteil noch vom Testmodul `mainline/test/boot73/connsys`. Hotspot-Betrieb,
-Standby und das Wiederanlaufen nach einem Firmware-Absturz fehlen.
+deshalb nicht in diesem Repository; der Dienst `tetris-wlan-nvram` holt sie beim ersten Start mit
+einem Mainline-Kernel (das Test-Initramfs kopiert sie in das RAM-Overlay).
+
+Der Funkteil um den Kern herum hat einen eigenen Treiber, `drivers/soc/mediatek/mt6878-consys.c`. Er
+schaltet Strombereich, Spannungen und Takte ein, solange eine der Funkarten benutzt wird, und gibt
+jedem Kern eine Reset-Leitung, die dessen Boot-ROM startet. Damit startet der WLAN-Treiber die
+Firmware nach einem Absturz neu und schaltet den Kern im Standby ab (getestet mit `pm_test`, nicht
+mit echtem Schlaf). Das Stromsparen der Firmware bleibt aus, weil es in Tests Pakete verloren hat.
+
+Als Hotspot sendet die Firmware die Beacons selbst, der Treiber gibt ihr den Inhalt. Frames an ein
+Gerät, das sie gerade erst einrichtet, verwirft sie; deshalb wartet der Treiber auf ihre Antwort,
+bevor die Anmeldung bestätigt wird. Getestet mit einem Gerät, noch nicht über NetworkManager.
 
 Die GPU läuft mit Mainlines `panthor`: Ihre Firmware (GPUEB) schaltet Strom und
 Takt, unser Baum ergänzt den MT6878 in den zwei Treibern, die mit ihr reden. Mesa unterstützt die

@@ -4,7 +4,8 @@
  *
  * The same core as on the MT7921 PCIe card, but its registers lie on the SoC's bus, and
  * the bootloader has already put the firmware into memory: the host only starts it.
- * The parent device (consys) supplies the core with power and starts its boot ROM.
+ * The parent device (consys) supplies the core with power; its reset line switches the core on
+ * and starts the boot ROM.
  *
  * The core may only access the memory region the bootloader has opened for it, so all DMA
  * goes through a restricted DMA pool there.
@@ -14,6 +15,8 @@
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
+#include <linux/reset.h>
 
 #include "soc.h"
 #include "../mt76_connac2_mac.h"
@@ -89,7 +92,7 @@ static const struct mt7921_soc_map mt7921_soc_map[] = {
 	{ 0x81020000, 0x4c0000, 0x10000 }, /* WF_TOP_MISC_ON */
 };
 
-static u32 mt7921_soc_reg_addr(struct mt792x_dev *dev, u32 addr)
+static u32 mt7921_soc_map_addr(struct mt792x_dev *dev, u32 addr)
 {
 	int i;
 
@@ -118,6 +121,17 @@ static u32 mt7921_soc_reg_addr(struct mt792x_dev *dev, u32 addr)
 
 	dev_err_ratelimited(dev->mt76.dev, "access to unknown address %08x\n", addr);
 	return U32_MAX;
+}
+
+static u32 mt7921_soc_reg_addr(struct mt792x_dev *dev, u32 addr)
+{
+	addr = mt7921_soc_map_addr(dev, addr);
+
+	/* an access to the core hangs the bus while it is off */
+	if (addr >= MT_SOC_WF_BASE && !mt7921_soc(&dev->mt76)->core_on)
+		return U32_MAX;
+
+	return addr;
 }
 
 static u32 mt7921_soc_rr(struct mt76_dev *mdev, u32 offset)
@@ -230,18 +244,109 @@ static int mt7921_soc_mcu_init(struct mt792x_dev *dev)
 		ret = mt7921_mcu_firmware_started(dev, NULL);
 	if (!ret)
 		ret = mt7921_soc_nvram_send(dev);
-	mt7921_soc_nvram_release(dev);
 
 	return ret;
 }
 
-/*
- * The core cannot be reset alone: its boot ROM has to be started again by the parent, which
- * is not done yet.
- */
+static int mt7921_soc_core_on(struct mt7921_soc *soc)
+{
+	int ret;
+
+	ret = reset_control_deassert(soc->rst);
+	soc->core_on = !ret;
+
+	return ret;
+}
+
+static void mt7921_soc_core_off(struct mt7921_soc *soc)
+{
+	soc->core_on = false;
+	reset_control_assert(soc->rst);
+}
+
+/* stop everything that uses the core and switch it off */
+static void mt7921_soc_stop(struct mt792x_dev *dev)
+{
+	struct mt7921_soc *soc = mt7921_soc(&dev->mt76);
+	int i;
+
+	mt76_connac_free_pending_tx_skbs(&dev->pm, NULL);
+
+	mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
+	disable_irq(soc->irq);
+	tasklet_kill(&dev->mt76.irq_tasklet);
+
+	set_bit(MT76_MCU_RESET, &dev->mphy.state);
+	wake_up(&dev->mt76.mcu.wait);
+	skb_queue_purge(&dev->mt76.mcu.res_q);
+
+	mt76_txq_schedule_all(&dev->mphy);
+
+	mt76_worker_disable(&dev->mt76.tx_worker);
+	mt76_for_each_q_rx(&dev->mt76, i)
+		napi_disable(&dev->mt76.napi[i]);
+	napi_disable(&dev->mt76.tx_napi);
+
+	mt76_connac2_tx_token_put(&dev->mt76);
+	idr_init(&dev->mt76.token);
+
+	skb_queue_purge(&soc->ba_events);
+	mt7921_soc_core_off(soc);
+}
+
+/* the way back; NAPI and the interrupt are on again also after an error */
+static int mt7921_soc_start(struct mt792x_dev *dev)
+{
+	struct mt7921_soc *soc = mt7921_soc(&dev->mt76);
+	int i, ret;
+
+	/* the firmware starts without interfaces and stations */
+	memset(soc->bss, 0, sizeof(soc->bss));
+	memset(soc->sta, 0, sizeof(soc->sta));
+
+	ret = mt7921_soc_core_on(soc);
+	if (!ret)
+		ret = __mt792xe_mcu_drv_pmctrl(dev);
+	if (!ret)
+		ret = mt792x_wpdma_reset(dev, true);
+
+	mt76_for_each_q_rx(&dev->mt76, i)
+		napi_enable(&dev->mt76.napi[i]);
+	napi_enable(&dev->mt76.tx_napi);
+
+	local_bh_disable();
+	mt76_for_each_q_rx(&dev->mt76, i)
+		napi_schedule(&dev->mt76.napi[i]);
+	napi_schedule(&dev->mt76.tx_napi);
+	local_bh_enable();
+
+	dev->fw_assert = false;
+	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
+	enable_irq(soc->irq);
+
+	if (!ret)
+		ret = mt7921_soc_mcu_init(dev);
+	if (!ret)
+		ret = mt7921_mac_init(dev);
+
+	mt76_worker_enable(&dev->mt76.tx_worker);
+
+	return ret;
+}
+
+static int mt7921_soc_init_reset(struct mt792x_dev *dev)
+{
+	return -EOPNOTSUPP;	/* a start that fails at the probe is not repeated */
+}
+
 static int mt7921_soc_reset(struct mt792x_dev *dev)
 {
-	return -EOPNOTSUPP;
+	int ret;
+
+	mt7921_soc_stop(dev);
+	ret = mt7921_soc_start(dev);
+
+	return ret ?: __mt7921_start(&dev->phy);
 }
 
 static void mt7921_soc_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
@@ -282,7 +387,7 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 		.set_channel = mt7921_set_channel,
 	};
 	static const struct mt792x_hif_ops hif_ops = {
-		.init_reset = mt7921_soc_reset,
+		.init_reset = mt7921_soc_init_reset,
 		.reset = mt7921_soc_reset,
 		.mcu_init = mt7921_soc_mcu_init,
 		.drv_own = mt792xe_mcu_drv_pmctrl,
@@ -306,7 +411,9 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 	struct device *device = &pdev->dev;
 	struct mt76_bus_ops *bus_ops;
 	struct mt792x_dev *dev;
+	struct reset_control *rst;
 	struct mt76_dev *mdev;
+	struct mt7921_soc *soc;
 	struct resource *res;
 	void __iomem *regs;
 	int irq, ret;
@@ -322,6 +429,10 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 	regs = devm_ioremap(device, res->start, resource_size(res));
 	if (!regs)
 		return -ENOMEM;
+
+	rst = devm_reset_control_get_exclusive(device, "consys");
+	if (IS_ERR(rst))
+		return dev_err_probe(device, PTR_ERR(rst), "no reset line\n");
 
 	ret = of_reserved_mem_device_init(device);
 	if (ret)
@@ -345,8 +456,14 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 	dev->irq_map = &irq_map;
 	mt76_mmio_init(mdev, regs - MT_SOC_BASE_SHIFT);
 	tasklet_init(&mdev->irq_tasklet, mt792x_irq_tasklet, (unsigned long)dev);
-	skb_queue_head_init(&mt7921_soc(mdev)->ba_events);
-	INIT_WORK(&mt7921_soc(mdev)->ba_work, mt7921_soc_ba_work);
+
+	soc = mt7921_soc(mdev);
+	soc->rst = rst;
+	soc->irq = irq;
+	init_completion(&soc->sta_done);
+	skb_queue_head_init(&soc->ba_events);
+	INIT_WORK(&soc->ba_work, mt7921_soc_ba_work);
+	INIT_DELAYED_WORK(&soc->scan_timeout, mt7921_soc_scan_timeout);
 
 	dev->phy.dev = dev;
 	dev->phy.mt76 = &mdev->phy;
@@ -362,9 +479,23 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 	bus_ops->rmw = mt7921_soc_rmw;
 	mdev->bus = bus_ops;
 
+	/* this switches the parent on */
+	pm_runtime_enable(device);
+	ret = pm_runtime_resume_and_get(device);
+	if (ret) {
+		dev_err_probe(device, ret, "cannot switch the radio subsystem on\n");
+		goto err_pm;
+	}
+
+	ret = mt7921_soc_core_on(soc);
+	if (ret) {
+		dev_err_probe(device, ret, "cannot start the core\n");
+		goto err_put;
+	}
+
 	ret = __mt792xe_mcu_drv_pmctrl(dev);
 	if (ret)
-		goto err_free_dev;
+		goto err_core;
 
 	/* the ID register is out of reach here; the vendor driver assumes this ID as well */
 	mdev->rev = 0x7961 << 16;
@@ -372,7 +503,7 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 	mt76_wr(dev, irq_map.host_irq_enable, 0);
 	ret = devm_request_irq(device, irq, mt792x_irq_handler, 0, KBUILD_MODNAME, dev);
 	if (ret)
-		goto err_free_dev;
+		goto err_core;
 
 	ret = mt7921_soc_dma_init(dev);
 	if (ret)
@@ -392,6 +523,13 @@ err_dma:
 	devm_free_irq(device, irq, dev);
 	tasklet_kill(&mdev->irq_tasklet);
 	mt792x_dma_cleanup(dev);
+err_core:
+	mt7921_soc_core_off(soc);
+	mt7921_soc_nvram_release(dev);
+err_put:
+	pm_runtime_put_sync(device);
+err_pm:
+	pm_runtime_disable(device);
 err_free_dev:
 	mt76_free_device(mdev);
 err_mem:
@@ -403,18 +541,22 @@ static void mt7921_soc_remove(struct platform_device *pdev)
 {
 	struct mt76_dev *mdev = platform_get_drvdata(pdev);
 	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
+	struct mt7921_soc *soc = mt7921_soc(mdev);
 	struct mt76_connac_pm *pm = &dev->pm;
 	int i;
 
 	cancel_work_sync(&dev->init_work);
+	/* a command that fails from now on must not start a reset */
+	dev->hw_init_done = false;
+	cancel_work_sync(&dev->reset_work);
 	mt76_unregister_device(mdev);
 	mt76_for_each_q_rx(mdev, i)
 		napi_disable(&mdev->napi[i]);
 	cancel_delayed_work_sync(&pm->ps_work);
 	cancel_work_sync(&pm->wake_work);
-	cancel_work_sync(&dev->reset_work);
-	cancel_work_sync(&mt7921_soc(mdev)->ba_work);
-	skb_queue_purge(&mt7921_soc(mdev)->ba_events);
+	cancel_work_sync(&soc->ba_work);
+	cancel_delayed_work_sync(&soc->scan_timeout);
+	skb_queue_purge(&soc->ba_events);
 
 	mt76_connac2_tx_token_put(mdev);
 	__mt792x_mcu_drv_pmctrl(dev);
@@ -423,14 +565,61 @@ static void mt7921_soc_remove(struct platform_device *pdev)
 	skb_queue_purge(&mdev->mcu.res_q);
 
 	set_bit(MT76_REMOVED, &mdev->phy.state);
-	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), dev);
+	devm_free_irq(&pdev->dev, soc->irq, dev);
 	tasklet_kill(&mdev->irq_tasklet);
+	mt7921_soc_core_off(soc);
+	mt7921_soc_nvram_release(dev);
+	pm_runtime_put_sync(&pdev->dev);
+	pm_runtime_disable(&pdev->dev);
 	mt76_free_device(mdev);
 	of_reserved_mem_device_release(&pdev->dev);
 }
 
+/*
+ * Without wake-up over Wi-Fi mac80211 has closed all connections and interfaces by now, so the
+ * core goes off and starts anew at the resume.
+ */
+static int mt7921_soc_suspend(struct device *device)
+{
+	struct mt76_dev *mdev = dev_get_drvdata(device);
+	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
+	struct mt76_connac_pm *pm = &dev->pm;
+
+	pm->suspended = true;
+	flush_work(&dev->init_work);
+	flush_work(&dev->reset_work);
+	cancel_delayed_work_sync(&pm->ps_work);
+	cancel_work_sync(&pm->wake_work);
+	cancel_work_sync(&mt7921_soc(mdev)->ba_work);
+	cancel_delayed_work_sync(&mt7921_soc(mdev)->scan_timeout);
+
+	mt7921_soc_stop(dev);
+
+	return pm_runtime_force_suspend(device);
+}
+
+static int mt7921_soc_resume(struct device *device)
+{
+	struct mt76_dev *mdev = dev_get_drvdata(device);
+	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
+	int ret;
+
+	ret = pm_runtime_force_resume(device);
+	if (ret)
+		return ret;
+
+	ret = mt7921_soc_start(dev);
+	dev->pm.suspended = false;
+	if (ret)
+		mt792x_reset(mdev);
+
+	return ret;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mt7921_soc_pm_ops, mt7921_soc_suspend, mt7921_soc_resume);
+
 static const struct of_device_id mt7921_soc_of_match[] = {
-	{ .compatible = "mediatek,mt6878-wifi" },
+	{ .compatible = "mediatek,mt6878-wmac" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mt7921_soc_of_match);
@@ -439,6 +628,7 @@ struct platform_driver mt7921_soc_driver = {
 	.driver = {
 		.name = "mt7921-soc",
 		.of_match_table = mt7921_soc_of_match,
+		.pm = pm_sleep_ptr(&mt7921_soc_pm_ops),
 	},
 	.probe = mt7921_soc_probe,
 	.remove = mt7921_soc_remove,

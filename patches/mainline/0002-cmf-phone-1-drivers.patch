@@ -5038,6 +5038,37 @@ index 49be2fa4e..b1e9ca61f 100644
  		dev->pm.enable_user = true;
  		dev->pm.enable = true;
  		dev->pm.ds_enable_user = true;
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/main.c b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
+index 68a059504..e1ef3cd67 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/main.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
+@@ -34,7 +34,11 @@ mt7921_init_he_caps(struct mt792x_phy *phy, enum nl80211_band band,
+ 
+ 		switch (i) {
+ 		case NL80211_IFTYPE_STATION:
++			break;
+ 		case NL80211_IFTYPE_AP:
++			/* the SoC firmware wants more HE parameters than it gets */
++			if (container_of(phy, struct mt792x_dev, phy)->is_soc)
++				continue;
+ 			break;
+ 		default:
+ 			continue;
+@@ -1341,6 +1345,14 @@ mt7921_start_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 
+ 	mt792x_mutex_acquire(dev);
+ 
++	/* the SoC firmware does not go to the channel of an access point by itself */
++	if (dev->is_soc) {
++		err = mt7921_set_roc(phy, mvif, mvif->bss_conf.mt76.ctx->def.chan,
++				     200, MT7921_ROC_REQ_AP);
++		if (err)
++			goto out;
++	}
++
+ 	err = mt76_connac_mcu_uni_add_bss(phy->mt76, vif, &mvif->sta.deflink.wcid,
+ 					  true, mvif->bss_conf.mt76.ctx);
+ 	if (err)
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
 index 40546005c..5e37c9f50 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
@@ -5093,10 +5124,18 @@ index 40546005c..5e37c9f50 100644
  
  int mt7921_mcu_radio_led_ctrl(struct mt792x_dev *dev, u8 value)
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h b/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h
-index fb8654b7c..2375bcd43 100644
+index fb8654b7c..8a7e4e4fb 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h
-@@ -205,6 +205,8 @@ int __mt7921_start(struct mt792x_phy *phy);
+@@ -48,6 +48,7 @@ enum {
+ enum mt7921_roc_req {
+ 	MT7921_ROC_REQ_JOIN,
+ 	MT7921_ROC_REQ_ROC,
++	MT7921_ROC_REQ_AP = 3,	/* SoC only: an access point starts */
+ 	MT7921_ROC_REQ_NUM
+ };
+ 
+@@ -205,6 +206,8 @@ int __mt7921_start(struct mt792x_phy *phy);
  int mt7921_register_device(struct mt792x_dev *dev);
  void mt7921_unregister_device(struct mt792x_dev *dev);
  int mt7921_run_firmware(struct mt792x_dev *dev);
@@ -5151,17 +5190,18 @@ index 56a914aaa..ee4ca5f3f 100644
  MODULE_FIRMWARE(MT7920_FIRMWARE_WM);
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
 new file mode 100644
-index 000000000..e52c82943
+index 000000000..a59e20d4e
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
-@@ -0,0 +1,445 @@
+@@ -0,0 +1,635 @@
 +// SPDX-License-Identifier: BSD-3-Clause-Clear
 +/*
 + * MT7921 (CONNAC2) Wi-Fi core inside MediaTek phone SoCs
 + *
 + * The same core as on the MT7921 PCIe card, but its registers lie on the SoC's bus, and
 + * the bootloader has already put the firmware into memory: the host only starts it.
-+ * The parent device (consys) supplies the core with power and starts its boot ROM.
++ * The parent device (consys) supplies the core with power; its reset line switches the core on
++ * and starts the boot ROM.
 + *
 + * The core may only access the memory region the bootloader has opened for it, so all DMA
 + * goes through a restricted DMA pool there.
@@ -5171,6 +5211,8 @@ index 000000000..e52c82943
 +#include <linux/of.h>
 +#include <linux/of_reserved_mem.h>
 +#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/reset.h>
 +
 +#include "soc.h"
 +#include "../mt76_connac2_mac.h"
@@ -5246,7 +5288,7 @@ index 000000000..e52c82943
 +	{ 0x81020000, 0x4c0000, 0x10000 }, /* WF_TOP_MISC_ON */
 +};
 +
-+static u32 mt7921_soc_reg_addr(struct mt792x_dev *dev, u32 addr)
++static u32 mt7921_soc_map_addr(struct mt792x_dev *dev, u32 addr)
 +{
 +	int i;
 +
@@ -5275,6 +5317,17 @@ index 000000000..e52c82943
 +
 +	dev_err_ratelimited(dev->mt76.dev, "access to unknown address %08x\n", addr);
 +	return U32_MAX;
++}
++
++static u32 mt7921_soc_reg_addr(struct mt792x_dev *dev, u32 addr)
++{
++	addr = mt7921_soc_map_addr(dev, addr);
++
++	/* an access to the core hangs the bus while it is off */
++	if (addr >= MT_SOC_WF_BASE && !mt7921_soc(&dev->mt76)->core_on)
++		return U32_MAX;
++
++	return addr;
 +}
 +
 +static u32 mt7921_soc_rr(struct mt76_dev *mdev, u32 offset)
@@ -5387,18 +5440,109 @@ index 000000000..e52c82943
 +		ret = mt7921_mcu_firmware_started(dev, NULL);
 +	if (!ret)
 +		ret = mt7921_soc_nvram_send(dev);
-+	mt7921_soc_nvram_release(dev);
 +
 +	return ret;
 +}
 +
-+/*
-+ * The core cannot be reset alone: its boot ROM has to be started again by the parent, which
-+ * is not done yet.
-+ */
++static int mt7921_soc_core_on(struct mt7921_soc *soc)
++{
++	int ret;
++
++	ret = reset_control_deassert(soc->rst);
++	soc->core_on = !ret;
++
++	return ret;
++}
++
++static void mt7921_soc_core_off(struct mt7921_soc *soc)
++{
++	soc->core_on = false;
++	reset_control_assert(soc->rst);
++}
++
++/* stop everything that uses the core and switch it off */
++static void mt7921_soc_stop(struct mt792x_dev *dev)
++{
++	struct mt7921_soc *soc = mt7921_soc(&dev->mt76);
++	int i;
++
++	mt76_connac_free_pending_tx_skbs(&dev->pm, NULL);
++
++	mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
++	disable_irq(soc->irq);
++	tasklet_kill(&dev->mt76.irq_tasklet);
++
++	set_bit(MT76_MCU_RESET, &dev->mphy.state);
++	wake_up(&dev->mt76.mcu.wait);
++	skb_queue_purge(&dev->mt76.mcu.res_q);
++
++	mt76_txq_schedule_all(&dev->mphy);
++
++	mt76_worker_disable(&dev->mt76.tx_worker);
++	mt76_for_each_q_rx(&dev->mt76, i)
++		napi_disable(&dev->mt76.napi[i]);
++	napi_disable(&dev->mt76.tx_napi);
++
++	mt76_connac2_tx_token_put(&dev->mt76);
++	idr_init(&dev->mt76.token);
++
++	skb_queue_purge(&soc->ba_events);
++	mt7921_soc_core_off(soc);
++}
++
++/* the way back; NAPI and the interrupt are on again also after an error */
++static int mt7921_soc_start(struct mt792x_dev *dev)
++{
++	struct mt7921_soc *soc = mt7921_soc(&dev->mt76);
++	int i, ret;
++
++	/* the firmware starts without interfaces and stations */
++	memset(soc->bss, 0, sizeof(soc->bss));
++	memset(soc->sta, 0, sizeof(soc->sta));
++
++	ret = mt7921_soc_core_on(soc);
++	if (!ret)
++		ret = __mt792xe_mcu_drv_pmctrl(dev);
++	if (!ret)
++		ret = mt792x_wpdma_reset(dev, true);
++
++	mt76_for_each_q_rx(&dev->mt76, i)
++		napi_enable(&dev->mt76.napi[i]);
++	napi_enable(&dev->mt76.tx_napi);
++
++	local_bh_disable();
++	mt76_for_each_q_rx(&dev->mt76, i)
++		napi_schedule(&dev->mt76.napi[i]);
++	napi_schedule(&dev->mt76.tx_napi);
++	local_bh_enable();
++
++	dev->fw_assert = false;
++	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
++	enable_irq(soc->irq);
++
++	if (!ret)
++		ret = mt7921_soc_mcu_init(dev);
++	if (!ret)
++		ret = mt7921_mac_init(dev);
++
++	mt76_worker_enable(&dev->mt76.tx_worker);
++
++	return ret;
++}
++
++static int mt7921_soc_init_reset(struct mt792x_dev *dev)
++{
++	return -EOPNOTSUPP;	/* a start that fails at the probe is not repeated */
++}
++
 +static int mt7921_soc_reset(struct mt792x_dev *dev)
 +{
-+	return -EOPNOTSUPP;
++	int ret;
++
++	mt7921_soc_stop(dev);
++	ret = mt7921_soc_start(dev);
++
++	return ret ?: __mt7921_start(&dev->phy);
 +}
 +
 +static void mt7921_soc_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
@@ -5439,7 +5583,7 @@ index 000000000..e52c82943
 +		.set_channel = mt7921_set_channel,
 +	};
 +	static const struct mt792x_hif_ops hif_ops = {
-+		.init_reset = mt7921_soc_reset,
++		.init_reset = mt7921_soc_init_reset,
 +		.reset = mt7921_soc_reset,
 +		.mcu_init = mt7921_soc_mcu_init,
 +		.drv_own = mt792xe_mcu_drv_pmctrl,
@@ -5463,7 +5607,9 @@ index 000000000..e52c82943
 +	struct device *device = &pdev->dev;
 +	struct mt76_bus_ops *bus_ops;
 +	struct mt792x_dev *dev;
++	struct reset_control *rst;
 +	struct mt76_dev *mdev;
++	struct mt7921_soc *soc;
 +	struct resource *res;
 +	void __iomem *regs;
 +	int irq, ret;
@@ -5479,6 +5625,10 @@ index 000000000..e52c82943
 +	regs = devm_ioremap(device, res->start, resource_size(res));
 +	if (!regs)
 +		return -ENOMEM;
++
++	rst = devm_reset_control_get_exclusive(device, "consys");
++	if (IS_ERR(rst))
++		return dev_err_probe(device, PTR_ERR(rst), "no reset line\n");
 +
 +	ret = of_reserved_mem_device_init(device);
 +	if (ret)
@@ -5502,8 +5652,14 @@ index 000000000..e52c82943
 +	dev->irq_map = &irq_map;
 +	mt76_mmio_init(mdev, regs - MT_SOC_BASE_SHIFT);
 +	tasklet_init(&mdev->irq_tasklet, mt792x_irq_tasklet, (unsigned long)dev);
-+	skb_queue_head_init(&mt7921_soc(mdev)->ba_events);
-+	INIT_WORK(&mt7921_soc(mdev)->ba_work, mt7921_soc_ba_work);
++
++	soc = mt7921_soc(mdev);
++	soc->rst = rst;
++	soc->irq = irq;
++	init_completion(&soc->sta_done);
++	skb_queue_head_init(&soc->ba_events);
++	INIT_WORK(&soc->ba_work, mt7921_soc_ba_work);
++	INIT_DELAYED_WORK(&soc->scan_timeout, mt7921_soc_scan_timeout);
 +
 +	dev->phy.dev = dev;
 +	dev->phy.mt76 = &mdev->phy;
@@ -5519,9 +5675,23 @@ index 000000000..e52c82943
 +	bus_ops->rmw = mt7921_soc_rmw;
 +	mdev->bus = bus_ops;
 +
++	/* this switches the parent on */
++	pm_runtime_enable(device);
++	ret = pm_runtime_resume_and_get(device);
++	if (ret) {
++		dev_err_probe(device, ret, "cannot switch the radio subsystem on\n");
++		goto err_pm;
++	}
++
++	ret = mt7921_soc_core_on(soc);
++	if (ret) {
++		dev_err_probe(device, ret, "cannot start the core\n");
++		goto err_put;
++	}
++
 +	ret = __mt792xe_mcu_drv_pmctrl(dev);
 +	if (ret)
-+		goto err_free_dev;
++		goto err_core;
 +
 +	/* the ID register is out of reach here; the vendor driver assumes this ID as well */
 +	mdev->rev = 0x7961 << 16;
@@ -5529,7 +5699,7 @@ index 000000000..e52c82943
 +	mt76_wr(dev, irq_map.host_irq_enable, 0);
 +	ret = devm_request_irq(device, irq, mt792x_irq_handler, 0, KBUILD_MODNAME, dev);
 +	if (ret)
-+		goto err_free_dev;
++		goto err_core;
 +
 +	ret = mt7921_soc_dma_init(dev);
 +	if (ret)
@@ -5549,6 +5719,13 @@ index 000000000..e52c82943
 +	devm_free_irq(device, irq, dev);
 +	tasklet_kill(&mdev->irq_tasklet);
 +	mt792x_dma_cleanup(dev);
++err_core:
++	mt7921_soc_core_off(soc);
++	mt7921_soc_nvram_release(dev);
++err_put:
++	pm_runtime_put_sync(device);
++err_pm:
++	pm_runtime_disable(device);
 +err_free_dev:
 +	mt76_free_device(mdev);
 +err_mem:
@@ -5560,18 +5737,22 @@ index 000000000..e52c82943
 +{
 +	struct mt76_dev *mdev = platform_get_drvdata(pdev);
 +	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
++	struct mt7921_soc *soc = mt7921_soc(mdev);
 +	struct mt76_connac_pm *pm = &dev->pm;
 +	int i;
 +
 +	cancel_work_sync(&dev->init_work);
++	/* a command that fails from now on must not start a reset */
++	dev->hw_init_done = false;
++	cancel_work_sync(&dev->reset_work);
 +	mt76_unregister_device(mdev);
 +	mt76_for_each_q_rx(mdev, i)
 +		napi_disable(&mdev->napi[i]);
 +	cancel_delayed_work_sync(&pm->ps_work);
 +	cancel_work_sync(&pm->wake_work);
-+	cancel_work_sync(&dev->reset_work);
-+	cancel_work_sync(&mt7921_soc(mdev)->ba_work);
-+	skb_queue_purge(&mt7921_soc(mdev)->ba_events);
++	cancel_work_sync(&soc->ba_work);
++	cancel_delayed_work_sync(&soc->scan_timeout);
++	skb_queue_purge(&soc->ba_events);
 +
 +	mt76_connac2_tx_token_put(mdev);
 +	__mt792x_mcu_drv_pmctrl(dev);
@@ -5580,14 +5761,61 @@ index 000000000..e52c82943
 +	skb_queue_purge(&mdev->mcu.res_q);
 +
 +	set_bit(MT76_REMOVED, &mdev->phy.state);
-+	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), dev);
++	devm_free_irq(&pdev->dev, soc->irq, dev);
 +	tasklet_kill(&mdev->irq_tasklet);
++	mt7921_soc_core_off(soc);
++	mt7921_soc_nvram_release(dev);
++	pm_runtime_put_sync(&pdev->dev);
++	pm_runtime_disable(&pdev->dev);
 +	mt76_free_device(mdev);
 +	of_reserved_mem_device_release(&pdev->dev);
 +}
 +
++/*
++ * Without wake-up over Wi-Fi mac80211 has closed all connections and interfaces by now, so the
++ * core goes off and starts anew at the resume.
++ */
++static int mt7921_soc_suspend(struct device *device)
++{
++	struct mt76_dev *mdev = dev_get_drvdata(device);
++	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
++	struct mt76_connac_pm *pm = &dev->pm;
++
++	pm->suspended = true;
++	flush_work(&dev->init_work);
++	flush_work(&dev->reset_work);
++	cancel_delayed_work_sync(&pm->ps_work);
++	cancel_work_sync(&pm->wake_work);
++	cancel_work_sync(&mt7921_soc(mdev)->ba_work);
++	cancel_delayed_work_sync(&mt7921_soc(mdev)->scan_timeout);
++
++	mt7921_soc_stop(dev);
++
++	return pm_runtime_force_suspend(device);
++}
++
++static int mt7921_soc_resume(struct device *device)
++{
++	struct mt76_dev *mdev = dev_get_drvdata(device);
++	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
++	int ret;
++
++	ret = pm_runtime_force_resume(device);
++	if (ret)
++		return ret;
++
++	ret = mt7921_soc_start(dev);
++	dev->pm.suspended = false;
++	if (ret)
++		mt792x_reset(mdev);
++
++	return ret;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(mt7921_soc_pm_ops, mt7921_soc_suspend, mt7921_soc_resume);
++
 +static const struct of_device_id mt7921_soc_of_match[] = {
-+	{ .compatible = "mediatek,mt6878-wifi" },
++	{ .compatible = "mediatek,mt6878-wmac" },
 +	{ }
 +};
 +MODULE_DEVICE_TABLE(of, mt7921_soc_of_match);
@@ -5596,16 +5824,17 @@ index 000000000..e52c82943
 +	.driver = {
 +		.name = "mt7921-soc",
 +		.of_match_table = mt7921_soc_of_match,
++		.pm = pm_sleep_ptr(&mt7921_soc_pm_ops),
 +	},
 +	.probe = mt7921_soc_probe,
 +	.remove = mt7921_soc_remove,
 +};
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
 new file mode 100644
-index 000000000..9f90536f6
+index 000000000..1a2da8c58
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,85 @@
 +/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 +#ifndef __MT7921_SOC_H
 +#define __MT7921_SOC_H
@@ -5615,6 +5844,7 @@ index 000000000..9f90536f6
 +struct mt7921_soc_sta {
 +	u8 addr[ETH_ALEN];
 +	bool used;
++	bool assoc;	/* with an access point of ours */
 +};
 +
 +/* the firmware wants everything about an interface in one command, mt76 sends it in parts */
@@ -5638,6 +5868,16 @@ index 000000000..9f90536f6
 +	u8 ap_sta;
 +	u16 aid;
 +	u16 basic_rates;
++	/* access points only */
++	u16 bcn_interval;
++	u8 dtim_period;
++	u8 clients;
++	u8 ssid_len;
++	u8 ssid[IEEE80211_MAX_SSID_LEN];
++	bool ap;
++	bool open;
++	bool beaconing;
++
 +	bool qos;
 +	bool active;
 +	bool connected;
@@ -5650,7 +5890,15 @@ index 000000000..9f90536f6
 +	struct mt7921_soc_bss bss[MT792x_MAX_INTERFACES];
 +	struct mt7921_soc_sta sta[MT792x_WTBL_SIZE];
 +
-+	const struct firmware *nvram;	/* only while the firmware starts */
++	const struct firmware *nvram;
++	struct reset_control *rst;	/* the core's power and boot ROM */
++	int irq;
++	bool core_on;
++
++	struct delayed_work scan_timeout;
++
++	struct completion sta_done;	/* the firmware has set up a station */
++	u8 sta_wait;
 +
 +	struct sk_buff_head ba_events;
 +	struct work_struct ba_work;
@@ -5665,6 +5913,7 @@ index 000000000..9f90536f6
 +				int cmd, int *seq);
 +bool mt7921_soc_mcu_rx_event(struct mt7921_soc *soc, struct sk_buff *skb);
 +void mt7921_soc_ba_work(struct work_struct *work);
++void mt7921_soc_scan_timeout(struct work_struct *work);
 +
 +void mt7921_soc_nvram_load(struct mt792x_dev *dev);
 +int mt7921_soc_nvram_send(struct mt792x_dev *dev);
@@ -5673,10 +5922,10 @@ index 000000000..9f90536f6
 +#endif
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
 new file mode 100644
-index 000000000..1909f8ef5
+index 000000000..7b8373262
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
-@@ -0,0 +1,1123 @@
+@@ -0,0 +1,1417 @@
 +// SPDX-License-Identifier: BSD-3-Clause-Clear
 +/*
 + * Firmware commands of the MT7921 (CONNAC2) Wi-Fi core inside MediaTek phone SoCs
@@ -5693,6 +5942,8 @@ index 000000000..1909f8ef5
 +#include "../mt76_connac2_mac.h"
 +#include "mcu.h"
 +
++#define MT_SOC_SCAN_TIMEOUT		(20 * HZ)
++
 +/* commands without a name in the common code */
 +#define CE_CMD(_id)			(__MCU_CMD_FIELD_CE | FIELD_PREP(__MCU_CMD_FIELD_ID, _id))
 +#define CE_CMD_KEY			CE_CMD(0x07)
@@ -5700,6 +5951,8 @@ index 000000000..1909f8ef5
 +#define CE_CMD_BSS_INFO			CE_CMD(0x12)
 +#define CE_CMD_STA_UPDATE		CE_CMD(0x13)
 +#define CE_CMD_STA_REMOVE		CE_CMD(0x14)
++#define CE_CMD_BSS_CREATED		CE_CMD(0x15)
++#define CE_CMD_BEACON			CE_CMD(0x18)
 +
 +#define CE_EVENT_SLEEPY_INFO		0x07
 +#define CE_EVENT_RX_ADDBA		0x0a
@@ -5710,14 +5963,30 @@ index 000000000..1909f8ef5
 +#define CE_EVENT_ADD_KEY_DONE		0x24
 +#define CE_EVENT_TX_ADDBA		0x2e
 +
++#define CE_NETWORK_STA			0
++#define CE_NETWORK_AP			1	/* also Wi-Fi Direct */
++#define CE_OP_MODE_AP			2
++
++#define CE_AUTH_OPEN			0
 +#define CE_AUTH_WPA2_PSK		7
++#define CE_ENC_NONE			1
 +#define CE_ENC_CCMP			6
++
++#define CE_BEACON_UPDATE_ALL		1
++#define CE_BEACON_MAX_IES		600
++/* the firmware fills in the bitmap of the sleeping stations and expects room for all of them */
++#define CE_BEACON_TIM_LEN		(3 + DIV_ROUND_UP(CE_MAX_STATIONS, 8))
++#define CE_MAX_STATIONS			27
++
++/* directed, all multicast and broadcast frames; the requests an access point has to answer */
++#define CE_RX_FILTER_AP			(GENMASK(31, 28) | BIT(3) | BIT(2) | BIT(0))
 +
 +#define CE_STA_NONE			0xfe
 +#define CE_WLAN_IDX_NONE		0xff
 +#define CE_BAND_AUTO			4
 +
 +#define CE_STA_TYPE_AP			(BIT(6) | BIT(0))	/* AP, not Wi-Fi Direct */
++#define CE_STA_TYPE_CLIENT		(BIT(5) | BIT(1))	/* of an interface of type AP */
 +
 +#define CE_RATE_CCK_1M			0x00
 +#define CE_RATE_OFDM_6M			0x4b
@@ -5978,6 +6247,34 @@ index 000000000..1909f8ef5
 +	u8 pad;
 +} __packed;
 +
++struct ce_bss_created {
++	u8 bss_idx;
++	u8 dtim_period;
++	__le16 bcn_interval;
++	__le16 atim_window;
++	u8 rsv[2];
++} __packed;
++
++struct ce_beacon {
++	u8 method;
++	u8 bss_idx;
++	u8 rsv[2];
++	__le16 capab;
++	__le16 len;
++	u8 ies[CE_BEACON_MAX_IES];
++} __packed;
++
++struct ce_rx_filter {
++	__le32 filter;
++	u8 rsv[64];
++} __packed;
++
++struct ce_sta_activated {
++	u8 addr[ETH_ALEN];
++	u8 sta_idx;
++	u8 bss_idx;
++} __packed;
++
 +struct ce_rx_addba {
 +	u8 sta_idx;
 +	u8 dialog_token;
@@ -6071,6 +6368,7 @@ index 000000000..1909f8ef5
 +	struct ce_bss_activate req = {
 +		.bss_idx = idx,
 +		.active = active,
++		.network = bss->ap ? CE_NETWORK_AP : CE_NETWORK_STA,
 +		.omac_idx = bss->omac_idx,
 +		.bmc_wlan_idx = bss->bmc_wlan_idx,
 +	};
@@ -6095,8 +6393,8 @@ index 000000000..1909f8ef5
 +		.ap_sta = bss->ap_sta,
 +		.fixed_rate = cpu_to_le16(mt7921_soc_fixed_rate(bss)),
 +		.nonht_phy = is_2g ? PHY_TYPE_ERP_INDEX : PHY_TYPE_OFDM_INDEX,
-+		.auth = CE_AUTH_WPA2_PSK,
-+		.enc = CE_ENC_CCMP,
++		.auth = bss->open ? CE_AUTH_OPEN : CE_AUTH_WPA2_PSK,
++		.enc = bss->open ? CE_ENC_NONE : CE_ENC_CCMP,
 +		.phy_set = bss->phy_set,
 +		.bmc_wlan_idx = bss->bmc_wlan_idx,
 +		.rlm = {
@@ -6124,6 +6422,13 @@ index 000000000..1909f8ef5
 +	req.basic_rates = cpu_to_le16(basic);
 +	req.rlm.basic_rates = req.basic_rates;
 +	ether_addr_copy(req.bssid, bss->bssid);
++
++	if (bss->ap) {
++		req.op_mode = CE_OP_MODE_AP;
++		req.is_ap = 1;
++		req.ssid_len = bss->ssid_len;
++		memcpy(req.ssid, bss->ssid, bss->ssid_len);
++	}
 +
 +	return mt7921_soc_ce_send(mdev, CE_CMD_BSS_INFO, &req, sizeof(req));
 +}
@@ -6153,12 +6458,26 @@ index 000000000..1909f8ef5
 +{
 +	struct mt7921_soc_bss *bss = &mt7921_soc(mdev)->bss[idx];
 +	bool connected = basic->active && !basic->conn_state;
++	bool ap = basic->conn_type == cpu_to_le32(CONNECTION_INFRA_AP);
 +	int ret;
 +
-+	if (basic->conn_type != cpu_to_le32(CONNECTION_INFRA_STA))
++	if (!ap && basic->conn_type != cpu_to_le32(CONNECTION_INFRA_STA))
 +		return -EOPNOTSUPP;
 +
-+	if (bss->connected && !connected) {
++	if (!bss->active) {
++		bss->ap = ap;
++		bss->open = false;
++		bss->ssid_len = 0;
++		bss->basic_rates = 0;
++		bss->clients = 0;
++	}
++	if (ap) {
++		connected = bss->clients;
++		bss->dtim_period = basic->dtim_period;
++		bss->bcn_interval = le16_to_cpu(basic->bcn_interval);
++	}
++
++	if (!ap && bss->connected && !connected) {
 +		u8 abort[4] = { idx };
 +
 +		ret = mt7921_soc_ce_send(mdev, MCU_CE_CMD(SET_BSS_ABORT),
@@ -6187,6 +6506,139 @@ index 000000000..1909f8ef5
 +	}
 +
 +	return bss->active ? 0 : mt7921_soc_bss_activate(mdev, idx, true);
++}
++
++static bool mt7921_soc_has_ap(struct mt7921_soc *soc)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(soc->bss); i++)
++		if (soc->bss[i].beaconing)
++			return true;
++
++	return false;
++}
++
++/* with an access point the requests of the stations have to come through */
++static int mt7921_soc_rx_filter(struct mt76_dev *mdev)
++{
++	struct ce_rx_filter req = {};
++
++	if (mt7921_soc_has_ap(mt7921_soc(mdev)))
++		req.filter = cpu_to_le32(CE_RX_FILTER_AP);
++
++	return mt7921_soc_ce_send(mdev, MCU_CE_CMD(SET_RX_FILTER), &req, sizeof(req));
++}
++
++/* as filled in by mt7921_mcu_uni_add_beacon_offload() */
++struct mt7921_soc_beacon_tlv {
++	__le16 tag;
++	__le16 len;
++	__le16 tim_ie_pos;
++	__le16 csa_ie_pos;
++	__le16 bcc_ie_pos;
++	u8 enable;
++	u8 type;
++	__le16 pkt_len;
++	u8 pkt[];
++} __packed;
++
++/* the firmware builds the header of the beacon itself and wants only the elements */
++static int mt7921_soc_beacon(struct mt76_dev *mdev, u8 idx,
++			     const struct mt7921_soc_beacon_tlv *tlv)
++{
++	struct mt7921_soc_bss *bss = &mt7921_soc(mdev)->bss[idx];
++	int len = le16_to_cpu(tlv->pkt_len) - MT_TXD_SIZE, ret;
++	const struct ieee80211_mgmt *mgmt = (const void *)(tlv->pkt + MT_TXD_SIZE);
++	const struct element *elem;
++	struct ce_beacon *req;
++	bool update = !bss->beaconing, open;
++	u16 capab, pos = 0;
++
++	if (!bss->ap || !bss->active)
++		return -EINVAL;
++	if (le16_to_cpu(tlv->len) < sizeof(*tlv) + le16_to_cpu(tlv->pkt_len) ||
++	    len < (int)offsetof(struct ieee80211_mgmt, u.beacon.variable))
++		return -EINVAL;
++	len -= offsetof(struct ieee80211_mgmt, u.beacon.variable);
++
++	req = kzalloc_obj(*req);
++	if (!req)
++		return -ENOMEM;
++
++	for_each_element(elem, mgmt->u.beacon.variable, len) {
++		u8 size = elem->datalen;
++
++		if (elem->id == WLAN_EID_TIM)
++			size = max_t(u8, size, CE_BEACON_TIM_LEN);
++		if (pos + 2 + size > sizeof(req->ies)) {
++			ret = -E2BIG;
++			goto out;
++		}
++		if (elem->id == WLAN_EID_SSID && elem->datalen <= sizeof(bss->ssid)) {
++			update |= bss->ssid_len != elem->datalen ||
++				  memcmp(bss->ssid, elem->data, elem->datalen);
++			bss->ssid_len = elem->datalen;
++			memcpy(bss->ssid, elem->data, elem->datalen);
++		}
++		req->ies[pos] = elem->id;
++		req->ies[pos + 1] = size;
++		memcpy(&req->ies[pos + 2], elem->data, elem->datalen);
++		pos += 2 + size;
++	}
++
++	capab = le16_to_cpu(mgmt->u.beacon.capab_info);
++	open = !(capab & WLAN_CAPABILITY_PRIVACY);
++	update |= bss->open != open;
++	bss->open = open;
++	req->method = CE_BEACON_UPDATE_ALL;
++	req->bss_idx = idx;
++	req->capab = cpu_to_le16(capab);
++	req->len = cpu_to_le16(pos);
++
++	/*
++	 * The name of the network and its encryption are known only now. Later
++	 * beacons, such as those for a station that joins, rarely change them.
++	 */
++	ret = update ? mt7921_soc_bss_update(mdev, idx) : 0;
++	if (!ret)
++		ret = mt7921_soc_ce_send(mdev, CE_CMD_BEACON, req,
++					 offsetof(struct ce_beacon, ies) + pos);
++	if (!ret && !bss->beaconing) {
++		struct ce_bss_created created = {
++			.bss_idx = idx,
++			.dtim_period = bss->dtim_period,
++			.bcn_interval = cpu_to_le16(bss->bcn_interval),
++		};
++
++		ret = mt7921_soc_ce_send(mdev, CE_CMD_BSS_CREATED, &created, sizeof(created));
++		bss->beaconing = !ret;
++		if (!ret)
++			ret = mt7921_soc_rx_filter(mdev);
++	}
++out:
++	kfree(req);
++
++	return ret;
++}
++
++/*
++ * mt7921_mcu_set_bss_pm() wakes up the power management of an access point like that of a
++ * station. Here it gets a command of its own, which mt7921_soc_beacon() sends.
++ */
++static int mt7921_soc_ap_pm(struct mt76_dev *mdev, int cmd, u8 idx)
++{
++	struct mt7921_soc_bss *bss = &mt7921_soc(mdev)->bss[idx];
++	u8 abort[4] = { idx };
++	int ret;
++
++	if (cmd != MCU_CE_CMD(SET_BSS_ABORT) || !bss->beaconing)
++		return 0;
++
++	bss->beaconing = false;
++	ret = mt7921_soc_ce_send(mdev, MCU_CE_CMD(SET_BSS_ABORT), abort, sizeof(abort));
++
++	return ret ?: mt7921_soc_rx_filter(mdev);
 +}
 +
 +/* as filled in by mt76_connac_mcu_uni_set_chctx() */
@@ -6295,6 +6747,8 @@ index 000000000..1909f8ef5
 +				return ret;
 +			break;
 +		}
++		case UNI_BSS_INFO_BCN_CONTENT:
++			return mt7921_soc_beacon(mdev, idx, (const void *)tlv);
 +		case UNI_BSS_INFO_HE_BASIC:
 +		case UNI_BSS_INFO_11V_MBSSID:
 +			break;
@@ -6363,11 +6817,12 @@ index 000000000..1909f8ef5
 +{
 +	struct mt7921_soc *soc = mt7921_soc(mdev);
 +	struct mt7921_soc_bss *bss = &soc->bss[bss_idx];
-+	bool pairwise = wlan_idx != bss->bmc_wlan_idx;
++	bool pairwise = wlan_idx != bss->bmc_wlan_idx;	/* an AP also sends with its group key */
 +	struct ce_key req = {
 +		.add = sec->add == SET_KEY,
 +		.pairwise = pairwise,
-+		.tx_key = pairwise,
++		.tx_key = pairwise || bss->ap,
++		.authenticator = bss->ap,
 +		.bss_idx = bss_idx,
 +		.wlan_idx = wlan_idx,
 +	};
@@ -6403,6 +6858,48 @@ index 000000000..1909f8ef5
 +	if (bss->band == 1)
 +		return (rates & 0xf) | (rates >> 4) << 6;
 +	return rates << 6;
++}
++
++/* to the firmware an access point is connected as long as it has a station */
++static int mt7921_soc_ap_client(struct mt76_dev *mdev, u8 bss_idx, u8 idx, bool assoc)
++{
++	struct mt7921_soc *soc = mt7921_soc(mdev);
++	struct mt7921_soc_bss *bss = &soc->bss[bss_idx];
++
++	if (soc->sta[idx].assoc == assoc)
++		return 0;
++
++	soc->sta[idx].assoc = assoc;
++	bss->clients += assoc ? 1 : -1;
++	if (bss->connected == !!bss->clients)
++		return 0;
++
++	bss->connected = bss->clients;
++
++	return bss->active ? mt7921_soc_bss_update(mdev, bss_idx) : 0;
++}
++
++/*
++ * The firmware needs about a millisecond to set up a station that joins an access point, and drops
++ * the frames for it until then: the answer to the request to associate would get lost.
++ */
++static int mt7921_soc_sta_activate(struct mt76_dev *mdev, struct ce_sta_update *req)
++{
++	struct mt7921_soc *soc = mt7921_soc(mdev);
++	int ret;
++
++	req->need_resp = 1;
++	WRITE_ONCE(soc->sta_wait, req->sta_idx);
++	reinit_completion(&soc->sta_done);
++
++	ret = mt7921_soc_ce_send(mdev, CE_CMD_STA_UPDATE, req, sizeof(*req));
++	if (ret)
++		return ret;
++
++	if (!wait_for_completion_timeout(&soc->sta_done, msecs_to_jiffies(200)))
++		dev_warn(mdev->dev, "no answer to the setup of station %u\n", req->sta_idx);
++
++	return 0;
 +}
 +
 +static int mt7921_soc_sta_rec(struct mt76_dev *mdev, const u8 *data, const u8 *end)
@@ -6524,14 +7021,17 @@ index 000000000..1909f8ef5
 +		if (bss->ap_sta == idx)
 +			bss->ap_sta = CE_STA_NONE;
 +
-+		return mt7921_soc_ce_send(mdev, CE_CMD_STA_REMOVE, &rem, sizeof(rem));
++		ret = mt7921_soc_ce_send(mdev, CE_CMD_STA_REMOVE, &rem, sizeof(rem));
++		return ret ?: mt7921_soc_ap_client(mdev, bss_idx, idx, false);
 +	}
 +
 +	if (!update)
 +		return 0;
 +
-+	if (basic->conn_type != cpu_to_le32(CONNECTION_INFRA_AP))
++	if (basic->conn_type != cpu_to_le32(bss->ap ? CONNECTION_INFRA_STA : CONNECTION_INFRA_AP))
 +		return -EOPNOTSUPP;
++	if (bss->ap)
++		req.type = CE_STA_TYPE_CLIENT;
 +
 +	soc->sta[idx].used = true;
 +	ether_addr_copy(soc->sta[idx].addr, basic->peer_addr);
@@ -6541,9 +7041,16 @@ index 000000000..1909f8ef5
 +	req.qos = basic->qos;
 +	req.fixed_rate = cpu_to_le16(mt7921_soc_fixed_rate(bss));
 +
-+	ret = mt7921_soc_ce_send(mdev, CE_CMD_STA_UPDATE, &req, sizeof(req));
++	if (bss->ap && req.state >= MT76_STA_INFO_STATE_ASSOC)
++		ret = mt7921_soc_sta_activate(mdev, &req);
++	else
++		ret = mt7921_soc_ce_send(mdev, CE_CMD_STA_UPDATE, &req, sizeof(req));
 +	if (ret)
 +		return ret;
++
++	if (bss->ap)
++		return req.state < MT76_STA_INFO_STATE_ASSOC ? 0 :
++		       mt7921_soc_ap_client(mdev, bss_idx, idx, true);
 +
 +	/* the interface refers to the station of its access point */
 +	bss->ap_sta = idx;
@@ -6678,6 +7185,12 @@ index 000000000..1909f8ef5
 +		ret = mt7921_soc_channel_domain(mdev, data, end);
 +	} else if (cmd == MCU_CE_CMD(SET_RATE_TX_POWER)) {
 +		ret = 0;	/* not supported: the firmware keeps its own limits */
++	} else if ((cmd == MCU_CE_CMD(SET_BSS_ABORT) || cmd == MCU_CE_CMD(SET_BSS_CONNECTED)) &&
++		   data[0] < ARRAY_SIZE(mt7921_soc(mdev)->bss) &&
++		   mt7921_soc(mdev)->bss[data[0]].ap) {
++		ret = mt7921_soc_ap_pm(mdev, cmd, data[0]);
++	} else if (cmd == MCU_CE_CMD(SET_RX_FILTER) && mt7921_soc_has_ap(mt7921_soc(mdev))) {
++		ret = mt7921_soc_rx_filter(mdev);
 +	} else if (cmd == MCU_UNI_CMD(DEV_INFO_UPDATE)) {
 +		ret = mt7921_soc_dev_info(mdev, data, end);
 +	} else if (cmd == MCU_UNI_CMD(BSS_INFO_UPDATE)) {
@@ -6696,6 +7209,10 @@ index 000000000..1909f8ef5
 +		}
 +		mdev->mcu.timeout = 5 * HZ;	/* the calibration takes the longest */
 +
++		if (cmd == MCU_CE_CMD(START_HW_SCAN))
++			mod_delayed_work(mdev->wq, &mt7921_soc(mdev)->scan_timeout,
++					 MT_SOC_SCAN_TIMEOUT);
++
 +		return mt76_tx_queue_skb_raw(&mt7921_soc(mdev)->dev,
 +					     mdev->q_mcu[MT_MCUQ_WM], skb, 0);
 +	}
@@ -6703,6 +7220,22 @@ index 000000000..1909f8ef5
 +	dev_kfree_skb(skb);
 +
 +	return ret ?: mt7921_soc_answer(mdev, cmd, seq);
++}
++
++/*
++ * The end of a scan is an event, no command waits for it. Without this a firmware that crashed
++ * during a scan would go unnoticed, and mac80211 would not start another one.
++ */
++void mt7921_soc_scan_timeout(struct work_struct *work)
++{
++	struct mt7921_soc *soc = container_of(work, struct mt7921_soc, scan_timeout.work);
++	struct mt792x_dev *dev = &soc->dev;
++
++	if (!test_bit(MT76_HW_SCANNING, &dev->mphy.state))
++		return;
++
++	dev_err(dev->mt76.dev, "scan does not end, starting the firmware again\n");
++	mt792x_reset(&dev->mt76);
 +}
 +
 +static void mt7921_soc_ch_grant(struct mt792x_dev *dev, const struct ce_ch_grant *grant)
@@ -6782,13 +7315,23 @@ index 000000000..1909f8ef5
 +		skb_queue_tail(&soc->ba_events, skb);
 +		queue_work(soc->dev.mt76.wq, &soc->ba_work);
 +		return true;
++	case MCU_EVENT_SCAN_DONE:
++		cancel_delayed_work(&soc->scan_timeout);
++		return false;
 +	case MCU_EVENT_DBG_MSG:
 +		/* it dumps its registers every minute, whatever log level it is told */
 +		if (soc->dev.fw_debug)
 +			return false;
 +		break;
-+	case CE_EVENT_SLEEPY_INFO:
 +	case CE_EVENT_STA_ACTIVATED:
++		if (len >= (int)sizeof(struct ce_sta_activated)) {
++			const struct ce_sta_activated *sta = (const void *)rxd->tlv;
++
++			if (sta->sta_idx == READ_ONCE(soc->sta_wait))
++				complete(&soc->sta_done);
++		}
++		break;
++	case CE_EVENT_SLEEPY_INFO:
 +	case CE_EVENT_BSS_ABSENCE:
 +	case CE_EVENT_ADD_KEY_DONE:
 +	case CE_EVENT_TX_ADDBA:
@@ -6802,10 +7345,10 @@ index 000000000..1909f8ef5
 +}
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc_nvram.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc_nvram.c
 new file mode 100644
-index 000000000..5d566b1c9
+index 000000000..87ef8d686
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc_nvram.c
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,275 @@
 +// SPDX-License-Identifier: BSD-3-Clause-Clear
 +/*
 + * Calibration data of the MT7921 (CONNAC2) Wi-Fi core inside MediaTek phone SoCs
@@ -7013,7 +7556,9 @@ index 000000000..5d566b1c9
 +	struct mt7921_soc *soc = mt7921_soc(&dev->mt76);
 +	int ret;
 +
-+	ret = firmware_request_nowarn(&soc->nvram, MT_SOC_NVRAM_FILE, dev->mt76.dev);
++	/* kept for the next start, which can be at the resume from suspend */
++	ret = soc->nvram ? 0 : firmware_request_nowarn(&soc->nvram, MT_SOC_NVRAM_FILE,
++						       dev->mt76.dev);
 +	if (!ret && soc->nvram->size <= NVRAM_TAGS) {
 +		mt7921_soc_nvram_release(dev);
 +		ret = -EINVAL;
@@ -7092,24 +7637,53 @@ index 9efc251cb..600ea7696 100644
  
  	struct work_struct init_work;
 diff --git a/drivers/net/wireless/mediatek/mt76/mt792x_core.c b/drivers/net/wireless/mediatek/mt76/mt792x_core.c
-index 0ad33f74c..9dc21535a 100644
+index 0ad33f74c..7e27a287b 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt792x_core.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt792x_core.c
-@@ -807,6 +807,13 @@ int mt792x_init_wiphy(struct ieee80211_hw *hw)
+@@ -29,6 +29,27 @@ static const struct ieee80211_iface_combination if_comb[] = {
+ 	},
+ };
+ 
++static const struct ieee80211_iface_limit if_limits_soc[] = {
++	{
++		.max = 1,
++		.types = BIT(NL80211_IFTYPE_STATION)
++	},
++	{
++		.max = 1,
++		.types = BIT(NL80211_IFTYPE_AP)
++	}
++};
++
++static const struct ieee80211_iface_combination if_comb_soc[] = {
++	{
++		.limits = if_limits_soc,
++		.n_limits = ARRAY_SIZE(if_limits_soc),
++		.max_interfaces = 2,
++		.num_different_channels = 1,
++		.beacon_int_infra_match = true,
++	},
++};
++
+ static const struct ieee80211_iface_limit if_limits_chanctx_mcc[] = {
+ 	{
+ 		.max = 2,
+@@ -807,6 +828,14 @@ int mt792x_init_wiphy(struct ieee80211_hw *hw)
  		wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_SECURE_NAN);
  	}
  
-+	/* the firmware of the phones needs other commands for access points and Wi-Fi Direct */
++	/* Wi-Fi Direct needs other commands with the firmware of the phones */
 +	if (dev->is_soc) {
-+		wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
-+		wiphy->iface_combinations = NULL;
-+		wiphy->n_iface_combinations = 0;
++		wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |
++					 BIT(NL80211_IFTYPE_AP);
++		wiphy->iface_combinations = if_comb_soc;
++		wiphy->n_iface_combinations = ARRAY_SIZE(if_comb_soc);
 +	}
 +
  	wiphy->max_scan_ie_len = MT76_CONNAC_SCAN_IE_LEN;
  	wiphy->max_scan_ssids = 4;
  	wiphy->max_sched_scan_plan_interval =
-@@ -833,7 +840,8 @@ int mt792x_init_wiphy(struct ieee80211_hw *hw)
+@@ -833,7 +862,8 @@ int mt792x_init_wiphy(struct ieee80211_hw *hw)
  	ieee80211_hw_set(hw, SINGLE_SCAN_ON_ALL_BANDS);
  	ieee80211_hw_set(hw, HAS_RATE_CONTROL);
  	ieee80211_hw_set(hw, SUPPORTS_TX_ENCAP_OFFLOAD);
@@ -7119,7 +7693,7 @@ index 0ad33f74c..9dc21535a 100644
  	if (is_mt7927(&dev->mt76))
  		ieee80211_hw_set(hw, NO_VIRTUAL_MONITOR);
  	else
-@@ -869,7 +877,7 @@ mt792x_get_offload_capability(struct device *dev, const char *fw_wm)
+@@ -869,7 +899,7 @@ mt792x_get_offload_capability(struct device *dev, const char *fw_wm)
  
  	ret = request_firmware(&fw, fw_wm, dev);
  	if (ret)
@@ -7129,7 +7703,7 @@ index 0ad33f74c..9dc21535a 100644
  	if (!fw || !fw->data || fw->size < sizeof(*hdr)) {
  		dev_err(dev, "Invalid firmware\n");
 diff --git a/drivers/net/wireless/mediatek/mt76/mt792x_dma.c b/drivers/net/wireless/mediatek/mt76/mt792x_dma.c
-index e74b95fdc..163592762 100644
+index e74b95fdc..b57cee18d 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt792x_dma.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt792x_dma.c
 @@ -241,7 +241,7 @@ static void mt792x_dma_prefetch(struct mt792x_dev *dev)
@@ -7141,6 +7715,16 @@ index e74b95fdc..163592762 100644
  		/* rx ring */
  		mt76_wr(dev, MT_WFDMA0_RX_RING0_EXT_CTRL, PREFETCH(0x0000, 0x4));
  		mt76_wr(dev, MT_WFDMA0_RX_RING1_EXT_CTRL, PREFETCH(0x0040, 0x4));
+@@ -617,6 +617,9 @@ static int mt792x_wfsys_reset_default(struct mt792x_dev *dev)
+ 
+ int mt792x_wfsys_reset(struct mt792x_dev *dev)
+ {
++	if (dev->is_soc)
++		return 0;	/* done already, through its reset line */
++
+ 	if (is_mt7927(&dev->mt76))
+ 		return mt7927_wfsys_reset(dev);
+ 
 diff --git a/drivers/phy/mediatek/phy-mtk-xsphy.c b/drivers/phy/mediatek/phy-mtk-xsphy.c
 index cc1d66954..e1e75771d 100644
 --- a/drivers/phy/mediatek/phy-mtk-xsphy.c
@@ -7190,6 +7774,19 @@ index cc1d66954..e1e75771d 100644
  	mtk_phy_set_bits(pbase + XSP_USBPHYACR0, P2A0_RG_INTR_EN);
  }
  
+diff --git a/drivers/pinctrl/mediatek/pinctrl-mt6878.c b/drivers/pinctrl/mediatek/pinctrl-mt6878.c
+index 7b5a15f4a..e68291610 100644
+--- a/drivers/pinctrl/mediatek/pinctrl-mt6878.c
++++ b/drivers/pinctrl/mediatek/pinctrl-mt6878.c
+@@ -1451,6 +1451,8 @@ static const struct mtk_pin_soc mt6878_data = {
+ 	.bias_set_combo = mtk_pinconf_bias_set_combo,
+ 	.bias_get_combo = mtk_pinconf_bias_get_combo,
+ 	.pull_type = mt6878_pull_type,
++	.drive_set = mtk_pinconf_drive_set_rev1,
++	.drive_get = mtk_pinconf_drive_get_rev1,
+ 	.adv_drive_get = mtk_pinconf_adv_drive_get,
+ 	.adv_drive_set = mtk_pinconf_adv_drive_set,
+ };
 diff --git a/drivers/pinctrl/mediatek/pinctrl-mtk-mt6878.h b/drivers/pinctrl/mediatek/pinctrl-mtk-mt6878.h
 index a251af00e..e7f1888b2 100644
 --- a/drivers/pinctrl/mediatek/pinctrl-mtk-mt6878.h
@@ -8302,7 +8899,7 @@ index 000000000..439c34f4a
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/power/supply/mt6375-gauge.c b/drivers/power/supply/mt6375-gauge.c
 new file mode 100644
-index 000000000..a0e7a71e5
+index 000000000..9e46b3811
 --- /dev/null
 +++ b/drivers/power/supply/mt6375-gauge.c
 @@ -0,0 +1,424 @@
@@ -8557,7 +9154,7 @@ index 000000000..a0e7a71e5
 +		power_supply_changed(g->psy);
 +	}
 +out:
-+	schedule_delayed_work(&g->work, msecs_to_jiffies(POLL_MS));
++	queue_delayed_work(system_freezable_wq, &g->work, msecs_to_jiffies(POLL_MS));
 +}
 +
 +static const enum power_supply_property mt6375_gauge_props[] = {
@@ -8706,7 +9303,7 @@ index 000000000..a0e7a71e5
 +	ret = devm_delayed_work_autocancel(dev, &g->work, mt6375_gauge_poll);
 +	if (ret)
 +		return ret;
-+	schedule_delayed_work(&g->work, msecs_to_jiffies(POLL_MS));
++	queue_delayed_work(system_freezable_wq, &g->work, msecs_to_jiffies(POLL_MS));
 +	return 0;
 +}
 +
@@ -9257,6 +9854,699 @@ index 000000000..96a7022b1
 +
 +MODULE_DESCRIPTION("MediaTek MT6369 PMIC regulator driver");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/soc/mediatek/Kconfig b/drivers/soc/mediatek/Kconfig
+index d7293977f..ccbb0e2a6 100644
+--- a/drivers/soc/mediatek/Kconfig
++++ b/drivers/soc/mediatek/Kconfig
+@@ -17,6 +17,20 @@ config MTK_CMDQ
+ 	  time limitation, such as updating display configuration during the
+ 	  vblank.
+ 
++config MTK_MT6878_CONSYS
++	tristate "MediaTek MT6878 radio subsystem"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on HAVE_ARM_SMCCC && OF
++	select MFD_SYSCON
++	select RESET_CONTROLLER
++	help
++	  Say Y or M for the subsystem with the Wi-Fi, Bluetooth, GNSS and
++	  FM cores of the MT6878 (Dimensity 7300). This driver switches it
++	  and its radio chip on; the cores have drivers of their own.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called mt6878-consys.
++
+ config MTK_DEVAPC
+ 	tristate "Mediatek Device APC Support"
+ 	help
+diff --git a/drivers/soc/mediatek/Makefile b/drivers/soc/mediatek/Makefile
+index 0665573e3..d965a346e 100644
+--- a/drivers/soc/mediatek/Makefile
++++ b/drivers/soc/mediatek/Makefile
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_MTK_CMDQ) += mtk-cmdq-helper.o
+ obj-$(CONFIG_MTK_DEVAPC) += mtk-devapc.o
++obj-$(CONFIG_MTK_MT6878_CONSYS) += mt6878-consys.o
+ obj-$(CONFIG_MTK_DVFSRC) += mtk-dvfsrc.o
+ obj-$(CONFIG_MTK_INFRACFG) += mtk-infracfg.o
+ obj-$(CONFIG_MTK_PMIC_WRAP) += mtk-pmic-wrap.o
+diff --git a/drivers/soc/mediatek/mt6878-consys.c b/drivers/soc/mediatek/mt6878-consys.c
+new file mode 100644
+index 000000000..691641348
+--- /dev/null
++++ b/drivers/soc/mediatek/mt6878-consys.c
+@@ -0,0 +1,650 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6878 radio subsystem (CONNSYS)
++ *
++ * The digital part of Wi-Fi, Bluetooth, GNSS and FM lies in the SoC, the analog one in a chip of
++ * its own (MT6631). This driver supplies both with power and sets them up. The cores of the
++ * radios are its child devices: the subsystem is on as long as one of them is in use, and each
++ * core is switched on and off through a reset line of this device. The bootloader has already put
++ * the firmware of the cores into memory.
++ *
++ * The order of the steps follows the vendor's driver. Its sleep mode is not used: the subsystem
++ * does not sleep by itself while it is on.
++ */
++
++#include <linux/arm-smccc.h>
++#include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++#include <linux/pm_domain.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++#include <linux/reset-controller.h>
++#include <linux/soc/mediatek/mtk_sip_svc.h>
++
++#include <dt-bindings/reset/mediatek,mt6878-consys.h>
++
++/* offsets of the registers in the subsystem */
++#define CFG_ON_ADIE_CTL		0x01010	/* bit 0: radio chip out of reset */
++#define WT_SLP_TOP_CK_0		0x03120	/* bit 0: enable, bit 1: busy */
++#define SYSRAM_CTL		0x0e120
++#define CFG_IP_VERSION		0x11000
++#define CFG_EFUSE		0x11020
++#define RFSPI_STA		0x42000
++#define RFSPI_TOP_ADDR		0x42050
++#define RFSPI_TOP_WDAT		0x42054
++#define RFSPI_TOP_RDAT		0x42058
++#define SEMA_M2_OWN_STA(n)	(0x72000 + (n) * 4)
++#define SEMA_M2_OWN_REL(n)	(0x72200 + (n) * 4)
++
++#define IP_VERSION_MT6878	0x02050401
++#define IP_VERSION_WF		0x02040300
++#define ADIE_CHIP_ID		0x24
++#define ADIE_EFUSE_CTL		0x100
++#define ADIE_EFUSE_DATA(n)	(0x11c + (n) * 4)
++#define SEMA_RFSPI		12
++
++#define WF_SLP_CTRL		0x01440	/* bit 0: bus protection */
++#define WF_SLP_STATUS		0x01444
++#define RGU_WF_PWR		0x00010
++#define RGU_WF_PWR_KEY		0x57460000
++#define RGU_WF_CPU_RST_B	0x00120
++#define SYSRAM			0x50000
++#define SYSRAM_SIZE		0x5000
++#define SW_CR_ADIE_ID		0x53800
++#define SW_CR_DDIE_EFUSE	0x53820
++#define SW_CR_RADIO_STATUS	0x53834
++#define SW_CR_CLOCK_TYPE	0x5383c
++#define HOST_WAKEUP_WF		0x601a4
++#define HOST_PWR_STATES		0x60a10
++#define HOST_WF_MON_EN		0x60b00
++#define HOST_WF_MON_SEL		0x60b04
++#define HOST_WF_MON_OUT		0x60b10
++#define WF_AP2WF_REMAP		0x400120
++#define WF_IP_VERSION		0x4b0010
++#define WF_SLPPROT_STATUS	0x4c300c
++#define WF_BUSHANG		0x4f0440
++#define WF_REMAP_WIN		0x500000
++#define WF_DEBUG_CTRL_AO	0x810f0000
++#define WF_ROM_DONE		0x1d1e
++
++#define MTK_SIP_CONSYS		MTK_SIP_SMC_CMD(0x534)
++#define SIP_CONSYS_EMI_REMAP	70
++
++/* in the clock generator */
++#define CKSYS_CONN_REQ		0x504
++#define CKSYS_CONN_REQ_EN	BIT(3)
++
++struct consys {
++	struct device *dev;
++	void __iomem *base;
++	struct regmap *topckgen;
++	struct regulator_bulk_data supplies[3];
++	struct reset_controller_dev rcdev;
++	struct notifier_block pd_nb;
++	bool set_up;		/* the digital part, until its power domain goes off */
++	bool wifi_on;
++};
++
++static const char * const consys_supplies[] = { "vrfio18", "vcn33-1", "vcn33-2" };
++
++static int consys_top_ck(struct consys *c, bool on)
++{
++	u32 v = readl(c->base + WT_SLP_TOP_CK_0);
++
++	writel(on ? v | BIT(0) : v & ~BIT(0), c->base + WT_SLP_TOP_CK_0);
++
++	return readl_poll_timeout(c->base + WT_SLP_TOP_CK_0, v, !(v & BIT(1)), 5, 500);
++}
++
++static int consys_adie_read(struct consys *c, u32 addr, u32 *val)
++{
++	u32 v;
++	int ret;
++
++	ret = readl_poll_timeout(c->base + RFSPI_STA, v, !(v & BIT(5)), 50, 5000);
++	if (ret)
++		return ret;
++	writel(0xb000 | addr, c->base + RFSPI_TOP_ADDR);
++	writel(0, c->base + RFSPI_TOP_WDAT);
++	udelay(1);
++	ret = readl_poll_timeout(c->base + RFSPI_STA, v, !(v & BIT(5)), 50, 5000);
++	if (ret)
++		return ret;
++	*val = readl(c->base + RFSPI_TOP_RDAT);
++
++	return 0;
++}
++
++static int consys_adie_write(struct consys *c, u32 addr, u32 val)
++{
++	u32 v;
++	int ret;
++
++	ret = readl_poll_timeout(c->base + RFSPI_STA, v, !(v & BIT(5)), 50, 5000);
++	if (ret)
++		return ret;
++	writel(0xa000 | addr, c->base + RFSPI_TOP_ADDR);
++	writel(val, c->base + RFSPI_TOP_WDAT);
++	udelay(1);
++	return readl_poll_timeout(c->base + RFSPI_STA, v, !(v & BIT(5)), 50, 5000);
++}
++
++struct consys_reg {
++	u32 off, mask, val;
++};
++
++static void consys_write_table(struct consys *c, const struct consys_reg *r, size_t n)
++{
++	for (; n; n--, r++) {
++		u32 v = r->mask == ~0U ? 0 : readl(c->base + r->off) & ~r->mask;
++
++		writel(v | r->val, c->base + r->off);
++	}
++}
++
++#define WRITE_TABLE(c, t)	consys_write_table(c, t, ARRAY_SIZE(t))
++#define SET(off, bits)		{ off, bits, bits }
++#define CLR(off, bits)		{ off, bits, 0 }
++
++static const struct consys_reg digital_cfg[] = {
++	{ 0x4b070, ~0U, 0x04000000 },		/* window to memory */
++	{ 0x4b074, ~0U, 0x43ffffff },
++	{ 0x00050, ~0U, 0 },			/* SRAMs: sleep, but stay powered */
++	{ 0x00054, ~0U, 3 },
++	{ 0x00070, ~0U, 0 },
++	{ 0x00074, ~0U, 1 },
++	{ 0x00000, 0xffff0040, 0x494e0000 },
++	/* where the radio chip has its clock and wake-up registers */
++	{ 0x03070, 0x0fff0fff, 0x0fff0a04 },
++	{ 0x03074, 0x0fff0fff, 0x0fff0080 },
++	{ 0x03078, 0x0fff0fff, 0x0fff0fff },
++	{ 0x0307c, 0xfff, 0xa08 },
++	{ 0x03080, 0xfff, 0x084 },
++	{ 0x03084, 0xfff, 0xa10 },
++	{ 0x03088, 0x0fff0fff, 0x0fff0a0c },
++	{ 0x0308c, 0xfff, 0xfff },
++	{ 0x03090, 0xfff, 0xfff },
++};
++
++/* what the sleep controller writes to the radio chip */
++static const struct consys_reg adie_sleep_cfg[] = {
++	{ 0x03004, 0x1f, 7 },
++	{ 0x03010, ~0U, 0xa0c0 },
++	{ 0x03014, ~0U, 0xaa10 },
++	{ 0x03018, ~0U, 0xaa04 },
++	{ 0x0301c, ~0U, 0xaa08 },
++	{ 0x03020, ~0U, 0xa080 },
++	{ 0x03024, ~0U, 0xa084 },
++	{ 0x03028, ~0U, 0xaa10 },
++	{ 0x03030, ~0U, 0x38200001 },
++	{ 0x03034, ~0U, 0xffffffff },
++	{ 0x03038, ~0U, 0 },
++	{ 0x0303c, ~0U, 0 },
++	{ 0x03040, ~0U, 0 },
++	{ 0x03044, ~0U, 0 },
++	{ 0x03048, ~0U, 0xffffffff },
++	{ 0x03050, ~0U, 0x20200001 },
++	{ 0x03054, ~0U, 0 },
++	{ 0x03058, ~0U, 0 },
++	{ 0x0305c, ~0U, 0 },
++	{ 0x03060, ~0U, 0 },
++	{ 0x03064, ~0U, 0 },
++	{ 0x03068, ~0U, 0xffffffff },
++};
++
++static const struct consys_reg pll_cfg[] = {
++	{ 0x410f4, 0x7fff7fff, 0x03140521 },	/* 26 MHz crystal */
++	{ 0x41004, 0x300cf, 0x30047 },
++	{ 0x4100c, 0x78000, 0x68000 },
++};
++
++/* the four users of the clock request, then the switch from the old to the new control */
++static const struct consys_reg osc_rc_cfg1[] = {
++	{ 0x01354, ~0U, 0x02080706 },
++	CLR(0x01350, BIT(15)),
++	{ 0x01364, ~0U, 0x02080706 },
++	CLR(0x01360, BIT(15)),
++	{ 0x01374, ~0U, 0x02080706 },
++	CLR(0x01370, BIT(15)),
++	{ 0x01384, ~0U, 0x02080706 },
++	CLR(0x01380, BIT(15)),
++	SET(0x01348, BIT(3)),
++};
++
++static const struct consys_reg osc_rc_cfg2[] = {
++	SET(0x01348, BIT(0)),
++	SET(0x01348, BIT(1)),
++	SET(0x01348, BIT(2)),
++	SET(0x01340, BIT(4)),
++	SET(0x01340, BIT(5)),
++	SET(0x01340, BIT(6)),
++	SET(0x01348, BIT(20)),
++	CLR(0x01340, BIT(31)),
++	CLR(0x01340, BIT(0)),
++	{ 0x01300, 0xffffff, 0x80706 },
++	CLR(0x01304, BIT(16)),
++	SET(0x01340, BIT(30)),
++	{ 0x01348, 0xf0, 0xc0 },
++	SET(0x01348, BIT(21)),
++};
++
++static const struct consys_reg bus_clk_cfg[] = {
++	{ 0x00020, 0xffff0040, 0x42540000 },
++	{ 0x00010, 0xffff0040, 0x57460000 },
++	SET(0x11100, BIT(18)),
++	{ 0x11100, 0x7ff0, 0x3ff0 },
++	SET(0x11100, BIT(15)),
++	SET(0x0e110, BIT(14)),
++	SET(0x0e110, BIT(16)),
++	SET(0x0e104, BIT(14)),
++	SET(0x0e104, BIT(16)),
++	SET(0x4b374, 0xc63),
++	{ 0x4b024, 0x7f8, 0x240 },		/* bus timeouts */
++	SET(0x4b024, BIT(0)),
++	{ 0x0e038, 0x7f8, 0x188 },
++	SET(0x0e038, BIT(0)),
++	{ 0x0e024, 0x7f8, 0x498 },
++	SET(0x0e024, BIT(0)),
++	SET(0x4d000, BIT(9)),
++	{ 0x4d000, 0xffff0000, 0x11df0000 },
++	SET(0x4d000, BIT(2)),
++	SET(0x4d000, BIT(3)),
++	SET(0x4d000, BIT(4)),
++	CLR(0x4d000, BIT(9)),
++	SET(0x12000, BIT(0)),			/* PLL dividers */
++	SET(0x12004, BIT(0)),
++	SET(0x12008, BIT(0)),
++	SET(0x1200c, BIT(0)),
++	CLR(0x12038, BIT(7)),
++	SET(0x12038, BIT(6)),
++	SET(0x12038, BIT(4)),
++	SET(0x12034, BIT(0)),
++	{ 0x42320, 0x31ff, 0x1ff },
++	SET(0x60380, BIT(31)),
++	SET(0x60380, BIT(0)),
++	{ 0x12064, ~0U, 0xffffffff },
++	{ 0x12074, 0xffff, 0xffff },
++	CLR(0x12050, BIT(0)),
++};
++
++static void consys_afe_cal(struct consys *c)
++{
++	static const struct consys_reg patch[] = {
++		CLR(0x4115c, BIT(31)),
++		{ 0x41008, 0x7700, 0x4400 },
++		SET(0x41000, BIT(0)),
++	};
++	static const struct consys_reg rc_done[] = { CLR(0x41000, BIT(0)), SET(0x41008, BIT(21)) };
++	static const struct consys_reg wpll[] = { SET(0x41008, BIT(20)) };
++	static const struct consys_reg tx[] = {
++		SET(0x41000, BIT(21)), SET(0x41000, BIT(20)), SET(0x41000, BIT(19)),
++	};
++	static const struct consys_reg tx_done[] = {
++		CLR(0x41000, BIT(21)), CLR(0x41000, BIT(20)), CLR(0x41000, BIT(19)),
++		CLR(0x41008, BIT(21)), CLR(0x41008, BIT(20)),
++	};
++
++	WRITE_TABLE(c, patch);
++	udelay(60);
++	WRITE_TABLE(c, rc_done);
++	udelay(30);
++	WRITE_TABLE(c, wpll);
++	udelay(60);
++	WRITE_TABLE(c, tx);
++	usleep_range(800, 900);
++	WRITE_TABLE(c, tx_done);
++}
++
++/* called with the SPI semaphore held and the radio chip's clock on */
++static int consys_adie_setup(struct consys *c, u32 id)
++{
++	static const u8 sw_cr[8] = { 0x04, 0x08, 0x0c, 0x10, 0x48, 0x4c, 0x50, 0x54 };
++	u32 v = 0;
++	int i, ret;
++
++	writel(id, c->base + SW_CR_ADIE_ID);
++	ret = consys_adie_write(c, ADIE_EFUSE_CTL, 4);
++	udelay(20);
++	ret = ret ?: consys_adie_read(c, ADIE_EFUSE_CTL, &v);
++	for (i = 0; !ret && (v & 1) && i < 8; i++) {
++		u32 e = 0;
++
++		ret = consys_adie_read(c, ADIE_EFUSE_DATA(i), &e);
++		if (!ret)
++			writel(e, c->base + SW_CR_ADIE_ID + sw_cr[i]);
++	}
++
++	ret = ret ?: consys_adie_write(c, 0xa04, 0xffffffff);	/* Wi-Fi clock on */
++	ret = ret ?: consys_adie_write(c, 0x000, 0xffffffff);
++	ret = ret ?: consys_adie_write(c, 0x080, 0xffffffff);
++	udelay(150);
++	ret = ret ?: consys_adie_write(c, 0x0cc, 0x80);
++	ret = ret ?: consys_adie_write(c, 0x080, 0);
++	udelay(60);
++	ret = ret ?: consys_adie_write(c, 0xa04, 0);
++	ret = ret ?: consys_adie_write(c, 0x0c8, 0x64d34700);
++	ret = ret ?: consys_adie_write(c, 0xa10, 0);
++	writel(0x50b05a10, c->base + 0x40018);
++
++	return ret;
++}
++
++/* called with the clock of the radio chip on */
++static int consys_adie_init(struct consys *c)
++{
++	u32 v, id;
++	int ret;
++
++	/* the firmware of the cores uses the SPI bus to the radio chip as well */
++	ret = readl_poll_timeout(c->base + SEMA_M2_OWN_STA(SEMA_RFSPI), v, (v & 3) == 1, 1, 1000);
++	if (ret)
++		return dev_err_probe(c->dev, ret, "SPI bus of the radio chip is busy\n");
++
++	writel(readl(c->base + CFG_ON_ADIE_CTL) | BIT(0), c->base + CFG_ON_ADIE_CTL);
++	ret = consys_adie_read(c, ADIE_CHIP_ID, &id);
++	if (!ret)
++		ret = consys_adie_setup(c, id);
++	writel(1, c->base + SEMA_M2_OWN_REL(SEMA_RFSPI));
++	if (ret)
++		return dev_err_probe(c->dev, ret, "cannot set up the radio chip\n");
++
++	dev_dbg(c->dev, "radio chip %#010x\n", id);
++
++	return 0;
++}
++
++static int consys_digital_init(struct consys *c)
++{
++	struct arm_smccc_res res;
++	u32 v;
++	int ret;
++
++	ret = readl_poll_timeout(c->base + CFG_IP_VERSION, v, v == IP_VERSION_MT6878, 1000, 11000);
++	if (ret)
++		return dev_err_probe(c->dev, ret, "unknown version %#010x\n", v);
++
++	/* only the secure firmware may open the window to the memory with the radios' firmware */
++	arm_smccc_smc(MTK_SIP_CONSYS, SIP_CONSYS_EMI_REMAP, 0, 0, 0, 0, 0, 0, &res);
++	if (res.a0)
++		return dev_err_probe(c->dev, -EIO, "cannot open the firmware memory: %ld\n",
++				     (long)res.a0);
++
++	writel(readl(c->base + SYSRAM_CTL) | 3, c->base + SYSRAM_CTL);
++	memset_io(c->base + SYSRAM, 0, SYSRAM_SIZE);
++	writel(readl(c->base + CFG_EFUSE), c->base + SW_CR_DDIE_EFUSE);
++	WRITE_TABLE(c, digital_cfg);
++	writel(1, c->base + SW_CR_CLOCK_TYPE);	/* 26 MHz, crystal shared with the SoC */
++
++	return 0;
++}
++
++static void consys_clock_init(struct consys *c)
++{
++	WRITE_TABLE(c, adie_sleep_cfg);
++	consys_afe_cal(c);
++	WRITE_TABLE(c, pll_cfg);
++	writel(readl(c->base + SW_CR_RADIO_STATUS) | BIT(3), c->base + SW_CR_RADIO_STATUS);
++	WRITE_TABLE(c, osc_rc_cfg1);
++	udelay(30);
++	WRITE_TABLE(c, osc_rc_cfg2);
++	WRITE_TABLE(c, bus_clk_cfg);
++}
++
++static int consys_init(struct consys *c)
++{
++	int ret;
++
++	if (!c->set_up) {
++		ret = consys_digital_init(c);
++		if (ret)
++			return ret;
++	}
++
++	ret = consys_top_ck(c, true);
++	if (ret)
++		return dev_err_probe(c->dev, ret, "no clock for the radio chip\n");
++	ret = consys_adie_init(c);
++	consys_top_ck(c, false);
++	if (ret)
++		return ret;
++
++	if (!c->set_up)
++		consys_clock_init(c);
++	c->set_up = true;
++
++	return 0;
++}
++
++/*
++ * The power domain stays on when the system does not get as far as sleep. The digital part keeps
++ * its setup then, and its clocks are left alone while they run.
++ */
++static int consys_pd_notify(struct notifier_block *nb, unsigned long action, void *data)
++{
++	struct consys *c = container_of(nb, struct consys, pd_nb);
++
++	if (action == GENPD_NOTIFY_OFF)
++		c->set_up = false;
++
++	return NOTIFY_OK;
++}
++
++static void consys_remove_notifier(void *dev)
++{
++	dev_pm_genpd_remove_notifier(dev);
++}
++
++#define consys_wait(c, off, cond, us, what) ({						\
++	u32 v;										\
++	int _ret = readl_poll_timeout((c)->base + (off), v, cond, 500, us);		\
++											\
++	if (_ret)									\
++		dev_err((c)->dev, "%s: %pe (%#010x)\n", what, ERR_PTR(_ret), v);	\
++	_ret; })
++
++static void consys_wifi_stop(struct consys *c)
++{
++	static const struct consys_reg protect[] = { SET(WF_SLP_CTRL, BIT(0)) };
++	static const struct consys_reg off[] = {
++		CLR(RGU_WF_CPU_RST_B, BIT(0)),
++		{ RGU_WF_PWR, 0xffff0080, RGU_WF_PWR_KEY },
++	};
++
++	if (!c->wifi_on)
++		return;
++
++	WRITE_TABLE(c, protect);
++	consys_wait(c, WF_SLP_STATUS, v & BIT(31), 50000, "Wi-Fi bus protection");
++	WRITE_TABLE(c, off);
++	consys_wait(c, HOST_PWR_STATES, !(v & BIT(30)), 20000, "Wi-Fi core power off");
++	c->wifi_on = false;
++}
++
++/* switch the Wi-Fi core on and start its boot ROM */
++static int consys_wifi_start(struct consys *c)
++{
++	static const struct consys_reg prepare[] = {
++		{ 0x12064, ~0U, 0x01010101 },
++		{ 0x12074, ~0U, 0x00000101 },
++		CLR(RGU_WF_CPU_RST_B, BIT(0)),
++		CLR(WF_SLP_CTRL, BIT(0)),
++		{ RGU_WF_PWR, 0xffff0080, RGU_WF_PWR_KEY | BIT(7) },
++	};
++	static const struct consys_reg debug[] = {
++		{ WF_BUSHANG, 0xff, 3 },
++		SET(WF_BUSHANG, BIT(31) | BIT(28)),
++		{ WF_AP2WF_REMAP, ~0U, WF_DEBUG_CTRL_AO },
++		SET(WF_REMAP_WIN, BIT(3)),
++		SET(WF_REMAP_WIN, BIT(9)),
++		CLR(WF_REMAP_WIN, BIT(9)),
++		{ WF_REMAP_WIN, 0xffff0000, 0x04f50000 },
++		SET(WF_REMAP_WIN + 0xc, BIT(8)),
++		SET(WF_REMAP_WIN, BIT(4) | BIT(3) | BIT(2)),
++		SET(HOST_WF_MON_EN, BIT(0)),
++		{ HOST_WF_MON_SEL, 0x1f, 0xc },
++		SET(RGU_WF_CPU_RST_B, BIT(0)),
++	};
++	int ret;
++
++	writel(readl(c->base + HOST_WAKEUP_WF) | BIT(0), c->base + HOST_WAKEUP_WF);
++	fsleep(1000);
++
++	WRITE_TABLE(c, prepare);
++	c->wifi_on = true;
++	ret = consys_wait(c, HOST_PWR_STATES, v & BIT(30), 20000, "Wi-Fi core power");
++	ret = ret ?: consys_wait(c, WF_SLP_STATUS, !(v & (BIT(31) | BIT(29))), 50000,
++				  "Wi-Fi bus");
++	/* no access to the Wi-Fi core before this point, it would hang the bus */
++	ret = ret ?: consys_wait(c, WF_SLPPROT_STATUS, !(v & (BIT(23) | BIT(21))), 50000,
++				  "Wi-Fi DMA bus");
++	ret = ret ?: consys_wait(c, WF_IP_VERSION, v == IP_VERSION_WF, 10000,
++				  "Wi-Fi core version");
++	if (!ret) {
++		WRITE_TABLE(c, debug);
++		ret = consys_wait(c, HOST_WF_MON_OUT, v == WF_ROM_DONE, 1000000,
++				   "Wi-Fi boot ROM");
++	}
++	if (ret)
++		consys_wifi_stop(c);
++
++	return ret;
++}
++
++/*
++ * The consumers are the child devices, which keep the subsystem on while they use their line; one
++ * that is asserted after the subsystem went off has nothing left to do.
++ */
++static int consys_reset_assert(struct reset_controller_dev *rcdev, unsigned long id)
++{
++	struct consys *c = container_of(rcdev, struct consys, rcdev);
++
++	consys_wifi_stop(c);
++
++	return 0;
++}
++
++static int consys_reset_deassert(struct reset_controller_dev *rcdev, unsigned long id)
++{
++	struct consys *c = container_of(rcdev, struct consys, rcdev);
++
++	if (!pm_runtime_active(c->dev))
++		return -EAGAIN;
++
++	return consys_wifi_start(c);
++}
++
++static const struct reset_control_ops consys_reset_ops = {
++	.assert = consys_reset_assert,
++	.deassert = consys_reset_deassert,
++};
++
++/* the power domain is on already and goes off afterwards */
++static int consys_runtime_resume(struct device *dev)
++{
++	struct consys *c = dev_get_drvdata(dev);
++	int ret;
++
++	ret = regulator_bulk_enable(ARRAY_SIZE(c->supplies), c->supplies);
++	if (ret)
++		return ret;
++	fsleep(5000);
++
++	ret = consys_init(c);
++	if (ret) {
++		writel(readl(c->base + CFG_ON_ADIE_CTL) & ~BIT(0), c->base + CFG_ON_ADIE_CTL);
++		regulator_bulk_disable(ARRAY_SIZE(c->supplies), c->supplies);
++	}
++
++	return ret;
++}
++
++static int consys_runtime_suspend(struct device *dev)
++{
++	struct consys *c = dev_get_drvdata(dev);
++
++	consys_wifi_stop(c);
++	writel(readl(c->base + CFG_ON_ADIE_CTL) & ~BIT(0), c->base + CFG_ON_ADIE_CTL);
++
++	return regulator_bulk_disable(ARRAY_SIZE(c->supplies), c->supplies);
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(consys_pm_ops, consys_runtime_suspend, consys_runtime_resume,
++				 NULL);
++
++static int consys_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct consys *c;
++	int i, ret;
++
++	c = devm_kzalloc(dev, sizeof(*c), GFP_KERNEL);
++	if (!c)
++		return -ENOMEM;
++	c->dev = dev;
++	platform_set_drvdata(pdev, c);
++
++	c->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(c->base))
++		return PTR_ERR(c->base);
++
++	for (i = 0; i < ARRAY_SIZE(c->supplies); i++)
++		c->supplies[i].supply = consys_supplies[i];
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(c->supplies), c->supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot get the supplies\n");
++
++	c->topckgen = syscon_regmap_lookup_by_phandle(dev->of_node, "mediatek,topckgen");
++	if (IS_ERR(c->topckgen))
++		return dev_err_probe(dev, PTR_ERR(c->topckgen), "no clock generator\n");
++	ret = regmap_clear_bits(c->topckgen, CKSYS_CONN_REQ, CKSYS_CONN_REQ_EN);
++	if (ret)
++		return ret;
++
++	c->pd_nb.notifier_call = consys_pd_notify;
++	ret = dev_pm_genpd_add_notifier(dev, &c->pd_nb);
++	if (ret)
++		return dev_err_probe(dev, ret, "no power domain\n");
++	ret = devm_add_action_or_reset(dev, consys_remove_notifier, dev);
++	if (ret)
++		return ret;
++
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++
++	c->rcdev.owner = THIS_MODULE;
++	c->rcdev.ops = &consys_reset_ops;
++	c->rcdev.of_node = dev->of_node;
++	c->rcdev.nr_resets = MT6878_CONSYS_RST_NUM;
++	ret = devm_reset_controller_register(dev, &c->rcdev);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot register the reset lines\n");
++
++	return devm_of_platform_populate(dev);
++}
++
++static const struct of_device_id consys_of_match[] = {
++	{ .compatible = "mediatek,mt6878-consys" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, consys_of_match);
++
++static struct platform_driver consys_driver = {
++	.probe = consys_probe,
++	.driver = {
++		.name = "mt6878-consys",
++		.of_match_table = consys_of_match,
++		.pm = pm_ptr(&consys_pm_ops),
++	},
++};
++module_platform_driver(consys_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6878 radio subsystem driver");
++MODULE_LICENSE("GPL");
 diff --git a/drivers/spmi/spmi-mtk-pmif.c b/drivers/spmi/spmi-mtk-pmif.c
 index 1048420b5..8d744a4dd 100644
 --- a/drivers/spmi/spmi-mtk-pmif.c
@@ -9705,7 +10995,7 @@ index 7a8cad0c0..860dd95d7 100644
  obj-$(CONFIG_TYPEC_QCOM_PMIC)		+= qcom/
 diff --git a/drivers/usb/typec/tcpm/tcpci_mt6375.c b/drivers/usb/typec/tcpm/tcpci_mt6375.c
 new file mode 100644
-index 000000000..de43b4f3c
+index 000000000..4a6a65442
 --- /dev/null
 +++ b/drivers/usb/typec/tcpm/tcpci_mt6375.c
 @@ -0,0 +1,390 @@
@@ -9957,7 +11247,7 @@ index 000000000..de43b4f3c
 +	dev_info(priv->dev, "alert %02x%02x role %02x cc %02x power %02x tcpc_ctrl %02x vendor %*ph\n",
 +		 alert_h, alert_l, role, cc, pwr, cmd, (int)sizeof(vint), vint);
 +	if (++priv->poll_count < 30)
-+		schedule_delayed_work(&priv->poll_work, 2 * HZ);
++		queue_delayed_work(system_freezable_wq, &priv->poll_work, 2 * HZ);
 +}
 +
 +static int mt6375_tcpc_check_ids(struct mt6375_tcpc *priv)
@@ -10060,7 +11350,7 @@ index 000000000..de43b4f3c
 +		ret = devm_delayed_work_autocancel(dev, &priv->poll_work, mt6375_tcpc_poll);
 +		if (ret)
 +			return ret;
-+		schedule_delayed_work(&priv->poll_work, HZ);
++		queue_delayed_work(system_freezable_wq, &priv->poll_work, HZ);
 +	}
 +
 +	device_init_wakeup(dev, true);
