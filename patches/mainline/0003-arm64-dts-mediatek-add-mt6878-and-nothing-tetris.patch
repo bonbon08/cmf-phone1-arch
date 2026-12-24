@@ -843,10 +843,10 @@ index 000000000..8172e80de
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..df32c3b30
+index 000000000..920505120
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,752 @@
+@@ -0,0 +1,817 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -886,6 +886,7 @@ index 000000000..df32c3b30
 +			compatible = "arm,cortex-a55";
 +			reg = <0x000>;
 +			performance-domains = <&performance 0>;
++			cpu-idle-states = <&cpuoff_l &clusteroff_l>;
 +			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <267>;
@@ -896,6 +897,7 @@ index 000000000..df32c3b30
 +			compatible = "arm,cortex-a55";
 +			reg = <0x100>;
 +			performance-domains = <&performance 0>;
++			cpu-idle-states = <&cpuoff_l &clusteroff_l>;
 +			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <267>;
@@ -906,6 +908,7 @@ index 000000000..df32c3b30
 +			compatible = "arm,cortex-a55";
 +			reg = <0x200>;
 +			performance-domains = <&performance 0>;
++			cpu-idle-states = <&cpuoff_l &clusteroff_l>;
 +			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <267>;
@@ -916,6 +919,7 @@ index 000000000..df32c3b30
 +			compatible = "arm,cortex-a55";
 +			reg = <0x300>;
 +			performance-domains = <&performance 0>;
++			cpu-idle-states = <&cpuoff_l &clusteroff_l>;
 +			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <267>;
@@ -926,6 +930,7 @@ index 000000000..df32c3b30
 +			compatible = "arm,cortex-a78";
 +			reg = <0x400>;
 +			performance-domains = <&performance 1>;
++			cpu-idle-states = <&cpuoff_b &clusteroff_b>;
 +			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <1024>;
@@ -936,6 +941,7 @@ index 000000000..df32c3b30
 +			compatible = "arm,cortex-a78";
 +			reg = <0x500>;
 +			performance-domains = <&performance 1>;
++			cpu-idle-states = <&cpuoff_b &clusteroff_b>;
 +			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <1024>;
@@ -946,6 +952,7 @@ index 000000000..df32c3b30
 +			compatible = "arm,cortex-a78";
 +			reg = <0x600>;
 +			performance-domains = <&performance 1>;
++			cpu-idle-states = <&cpuoff_b &clusteroff_b>;
 +			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <1024>;
@@ -956,6 +963,7 @@ index 000000000..df32c3b30
 +			compatible = "arm,cortex-a78";
 +			reg = <0x700>;
 +			performance-domains = <&performance 1>;
++			cpu-idle-states = <&cpuoff_b &clusteroff_b>;
 +			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <1024>;
@@ -989,6 +997,47 @@ index 000000000..df32c3b30
 +				};
 +			};
 +		};
++
++		/* the firmware also knows deeper ones (0x02010007, 0x020100ff), not used yet */
++		idle-states {
++			entry-method = "psci";
++
++			cpuoff_l: cpuoff-l {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x00010000>;
++				local-timer-stop;
++				entry-latency-us = <25>;
++				exit-latency-us = <57>;
++				min-residency-us = <5700>;
++			};
++
++			cpuoff_b: cpuoff-b {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x00010000>;
++				local-timer-stop;
++				entry-latency-us = <35>;
++				exit-latency-us = <82>;
++				min-residency-us = <1890>;
++			};
++
++			clusteroff_l: clusteroff-l {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x01010001>;
++				local-timer-stop;
++				entry-latency-us = <57>;
++				exit-latency-us = <134>;
++				min-residency-us = <5700>;
++			};
++
++			clusteroff_b: clusteroff-b {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x01010001>;
++				local-timer-stop;
++				entry-latency-us = <50>;
++				exit-latency-us = <144>;
++				min-residency-us = <2460>;
++			};
++		};
 +	};
 +
 +	clk26m: oscillator-26m {
@@ -996,6 +1045,15 @@ index 000000000..df32c3b30
 +		#clock-cells = <0>;
 +		clock-frequency = <26000000>;
 +		clock-output-names = "clk26m";
++	};
++
++	clk13m: fixed-factor-clock-13m {
++		compatible = "fixed-factor-clock";
++		#clock-cells = <0>;
++		clocks = <&clk26m>;
++		clock-mult = <1>;
++		clock-div = <2>;
++		clock-output-names = "clk13m";
 +	};
 +
 +	clk32k: oscillator-32k {
@@ -1288,6 +1346,13 @@ index 000000000..df32c3b30
 +			#address-cells = <2>;
 +			#size-cells = <0>;
 +			status = "disabled";
++		};
++		/* wakes the CPUs whose own timer stops in an idle state */
++		systimer: timer@1cc10000 {
++			compatible = "mediatek,mt6878-timer", "mediatek,mt6765-timer";
++			reg = <0 0x1cc10000 0 0x1000>;
++			interrupts = <GIC_SPI 249 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&clk13m>;
 +		};
 +
 +		uart0: serial@11001000 {

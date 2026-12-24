@@ -339,9 +339,10 @@ The same MT6685 has the real-time clock (`mainline/drivers/rtc/rtc-mt6685.c`). T
 time from it at boot, and its alarm raises an interrupt over the SPMI bus, which also
 wakes the phone.
 
-Sleep works on mainline as "suspend to idle" (`echo freeze > /sys/power/state`). All devices are off,
-but the CPUs only wait for an interrupt, because the deep CPU states are not described yet; so it
-saves little so far. Two bugs had to go first. The USB controller does not go to sleep with the VBUS
+Sleep works on mainline as "suspend to idle" (`echo freeze > /sys/power/state`). All devices and
+the CPUs are off, but not yet the parts of the SoC that they share, nor the memory; so it saves little
+so far. CPUs and clusters also switch off when idle, through the firmware (PSCI); the system timer
+wakes them, as their own timers stop. Two bugs had to go first. The USB controller does not go to sleep with the VBUS
 that the driver forces, so mtu3 takes it back for that time. And the kernel switches the GPU's power
 domain on very early in resume, while device interrupts are still off; the answer of the GPU's
 firmware never arrived, so the mailbox interrupt now stays on. Wi-Fi, sound and rendering go on after a
