@@ -356,16 +356,26 @@ by `initramfs/init` right before the vendor module it replaces.
      toggles (see run 112). For the 100 s they were not allowed to wake it.
      Not tested: the power key as wake source, a sleep without the cable, hours of sleep,
      the current while asleep.
-  12. ~~CPU idle states~~ **CPU off and cluster off work since 24 Dec (run 121)**: the vendor's PSCI
-     parameters in `mt6878.dtsi`, and the system timer that wakes CPUs whose own timer stops.
-     When idle the CPUs are off for about 90 % of the time, and also in s2idle. Tested: 10 sleeps, Wi-Fi
-     (ping times as before), playback and microphone.
-     Gain: small, about 18 of 390 mW, close to the noise of the measurement (system power as
-     charger input minus battery, idle with display).
+  12. ~~CPU idle states~~ **CPU off, cluster off and MCUSYS off work since 24 Dec (runs 121, 122)**:
+     the vendor's PSCI parameters in `mt6878.dtsi`, and the system timer that wakes CPUs whose own
+     timer stops. When idle the CPUs are off for about 90 % of the time, and also in s2idle.
+     Tested with each step: over 10 sleeps, Wi-Fi, playback and microphone; with MCUSYS off also Bluetooth
+     (scan after each sleep). The firmware counts the times MCUSYS was off at 0x11b1f4.
+     Gain in idle with the display on: CPU and cluster off about 18 of 390 mW, close to the noise
+     (charger input minus battery); MCUSYS off nothing measurable.
      The firmware refuses these states for the first 30 s or so after the start (hundreds of thousands
      of refusals, then almost none). The vendor kernel shows the same, so it is not our set-up.
-     Next: the deeper states (`mcusysoff` 0x02010007, `system-vcore` 0x020100ff, `s2idle` 0x020180ff),
-     which probably need the vendor's set-up of SPM and MCUPM; then allow sleep in the rootfs.
+     Not tested: MCUSYS off with the display off and without USB. On the vendor kernel the phone
+     resets then (see `tetris-cpuidle`).
+     The two deepest states (`system-vcore` 0x020100ff, `s2idle` 0x020180ff) can be entered too (run
+     123, only a few minutes and 4 sleeps, no Wi-Fi or sound), but are **not in the device tree**: they
+     save nothing yet and the vendor kernel's reset is unexplained. The SPM's counters show that the
+     26 MHz clock and VCORE were off for 0 % of the sleep. Still requesting them (`SPM_REQ_STA_*`,
+     0x1c001860 and on; read while awake, so part of it may be gone in sleep):
+     - the display: LK's picture is scanned out all the time, as there is no display driver;
+     - the modem, although it was never started (all `MD_*` requests);
+     - peripheral clocks (`PERISYS`, `CG_CHECK`), SSPM and MCUPM.
+     So real savings in sleep need a driver that can switch the display off, first of all.
   13. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.
