@@ -8,14 +8,21 @@
  * one for each direction, as a byte stream in the H:4 format; a doorbell register on each side
  * tells about new data.
  *
+ * Voice does not go through the rings: the core shares a small memory with the host for it and
+ * raises an interrupt of its own every 22.5 ms (the same interface as in sound/soc/mediatek/
+ * common/mtk-btcvsd.c). The data in it is what goes over the air, so only "transparent"
+ * connections work, for which the host does the coding (mSBC). The driver makes HCI packets of it.
+ *
  * The core is off while the HCI device is closed, and loses its setup then. It does not sleep
  * by itself while it is on.
  */
 
+#include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/kfifo.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -58,6 +65,25 @@
 #define RING_TX_BUF		0x60
 #define RING_RX_BUF		(RING_TX_BUF + RING_BUF_SIZE + RING_GUARD_SIZE)
 
+/* voice */
+#define SCO_RX_ADDR		0x140	/* where the core has put the received data */
+#define SCO_TX_ADDR		0x144	/* where it takes the next data from */
+#define SCO_ADDR		GENMASK(15, 0)
+#define SCO_CTRL		0x148
+/* bits 0 to 17: the radio packets that arrived intact */
+#define SCO_CTRL_TYPE		GENMASK(20, 18)
+#define SCO_CTRL_TX_NREADY	BIT(21)
+#define SCO_CTRL_RX_READY	BIT(22)
+#define SCO_CTRL_TX_UNDERFLOW	BIT(23)
+#define SCO_CTRL_RX_OVERFLOW	BIT(24)
+#define SCO_CTRL_INT		BIT(31)
+#define SCO_CTRL_CLEAR		(SCO_CTRL_TX_NREADY | SCO_CTRL_RX_READY | SCO_CTRL_RX_OVERFLOW | \
+				 SCO_CTRL_INT)
+#define SCO_MEM_SIZE		0x10000
+#define SCO_MAX			180	/* bytes for each interrupt */
+#define SCO_FRAME		60	/* bytes in an HCI packet, one mSBC frame */
+#define SCO_AIR_TRANSPARENT	3
+
 #define HCI_OP_MTK_WMT		0xfc6f
 #define WMT_TIMEOUT		msecs_to_jiffies(2000)
 #define WMT_OFF_TIMEOUT		msecs_to_jiffies(100)
@@ -75,6 +101,15 @@ struct btmt6878 {
 	bool dead;			/* no more access until the next open */
 
 	struct mutex tx_lock;		/* the ring towards the core */
+
+	void __iomem *sco_reg;
+	void __iomem *sco_mem;
+	int sco_irq;
+	unsigned long sco_on;		/* bit 0 */
+	u16 sco_handle;
+	bool sco_first;			/* no interrupt yet */
+	bool sco_filled;		/* enough data to send without a gap */
+	DECLARE_KFIFO(sco_tx, u8, 1024);
 
 	struct completion wmt_done;
 	u8 wmt_op;			/* the answer that is awaited, or 0 */
@@ -158,6 +193,144 @@ static void btmt6878_rx_copy(struct btmt6878 *bt, u32 pop, void *data, u32 len)
 	memcpy_fromio(data + first, bt->ring + RING_RX_BUF, len - first);
 }
 
+/* the size of a radio packet and their number for each interrupt */
+static const struct {
+	u8 len;
+	u8 num;
+} btmt6878_sco_types[] = {
+	{ 30, 6 }, { 60, 3 }, { 90, 2 }, { 120, 1 }, { 10, 18 }, { 20, 9 },
+};
+
+static void btmt6878_sco_start(struct btmt6878 *bt, u16 handle)
+{
+	if (test_and_set_bit(0, &bt->sco_on))
+		return;
+
+	bt->sco_handle = handle;
+	bt->sco_first = true;
+	bt->sco_filled = false;
+	kfifo_reset_out(&bt->sco_tx);
+	enable_irq(bt->sco_irq);
+}
+
+static void btmt6878_sco_stop(struct btmt6878 *bt)
+{
+	if (test_and_clear_bit(0, &bt->sco_on))
+		disable_irq(bt->sco_irq);
+}
+
+static void btmt6878_sco_rx(struct btmt6878 *bt, u32 ctrl, u32 len, u32 num)
+{
+	void __iomem *src = bt->sco_mem + (readl(bt->sco_reg + SCO_RX_ADDR) & SCO_ADDR);
+	u32 stride = ALIGN(len, 4), i;
+	u8 data[SCO_MAX];
+
+	for (i = 0; i < num; i++) {
+		u32 block[120 / 4];
+
+		__ioread32_copy(block, src + i * stride, stride / 4);
+		memcpy(data + i * len, block, len);
+	}
+
+	for (i = 0; i < len * num; i += SCO_FRAME) {
+		struct hci_sco_hdr *hdr;
+		struct sk_buff *skb;
+		bool good = true;
+		u32 j;
+
+		for (j = i / len; j <= (i + SCO_FRAME - 1) / len; j++)
+			good &= !!(ctrl & BIT(j));
+
+		skb = bt_skb_alloc(HCI_SCO_HDR_SIZE + SCO_FRAME, GFP_KERNEL);
+		if (!skb) {
+			bt->hdev->stat.err_rx++;
+			return;
+		}
+		hci_skb_pkt_type(skb) = HCI_SCODATA_PKT;
+		hdr = skb_put(skb, HCI_SCO_HDR_SIZE);
+		/* 1: possibly invalid data */
+		hdr->handle = cpu_to_le16(hci_handle_pack(bt->sco_handle, good ? 0 : 1));
+		hdr->dlen = SCO_FRAME;
+		skb_put_data(skb, data + i, SCO_FRAME);
+		bt->hdev->stat.byte_rx += skb->len;
+		hci_recv_frame(bt->hdev, skb);
+	}
+}
+
+static bool btmt6878_sco_send(struct btmt6878 *bt, u32 len, u32 num)
+{
+	void __iomem *dst = bt->sco_mem + (readl(bt->sco_reg + SCO_TX_ADDR) & SCO_ADDR);
+	u32 stride = ALIGN(len, 4), avail = kfifo_len(&bt->sco_tx), i;
+
+	/* after a gap, wait for the data of two interrupts */
+	bt->sco_filled = avail >= (bt->sco_filled ? 1 : 2) * len * num;
+	if (!bt->sco_filled)
+		return false;
+
+	for (i = 0; i < num; i++) {
+		u32 block[120 / 4] = {};
+
+		if (kfifo_out(&bt->sco_tx, (u8 *)block, len) != len)
+			return false;
+		__iowrite32_copy(dst + i * stride, block, stride / 4);
+	}
+
+	return true;
+}
+
+static irqreturn_t btmt6878_sco_irq(int irq, void *data)
+{
+	struct btmt6878 *bt = data;
+	u32 ctrl = readl(bt->sco_reg + SCO_CTRL), type, len, num;
+	bool sent = false;
+
+	if (ctrl == DB_DEAD) {
+		if (test_and_clear_bit(0, &bt->sco_on))
+			disable_irq_nosync(irq);
+		return IRQ_HANDLED;
+	}
+
+	type = FIELD_GET(SCO_CTRL_TYPE, ctrl);
+	if ((ctrl & SCO_CTRL_INT) && type < ARRAY_SIZE(btmt6878_sco_types)) {
+		len = btmt6878_sco_types[type].len;
+		num = btmt6878_sco_types[type].num;
+		/* the first one comes before there is any data */
+		if (!bt->sco_first)
+			btmt6878_sco_rx(bt, ctrl, len, num);
+		bt->sco_first = false;
+		sent = btmt6878_sco_send(bt, len, num);
+	}
+
+	ctrl = readl(bt->sco_reg + SCO_CTRL) & ~(SCO_CTRL_CLEAR | SCO_CTRL_TX_UNDERFLOW);
+	writel(ctrl | (sent ? 0 : SCO_CTRL_TX_UNDERFLOW), bt->sco_reg + SCO_CTRL);
+
+	return IRQ_HANDLED;
+}
+
+/* start and stop the exchange of voice data with the connection */
+static void btmt6878_sco_event(struct btmt6878 *bt, const struct sk_buff *skb)
+{
+	const void *ev = skb->data + HCI_EVENT_HDR_SIZE;
+	u32 len = skb->len - HCI_EVENT_HDR_SIZE;
+
+	if (skb->data[0] == HCI_EV_SYNC_CONN_COMPLETE) {
+		const struct hci_ev_sync_conn_complete *sync = ev;
+
+		if (len < sizeof(*sync) || sync->status)
+			return;
+		if (sync->air_mode == SCO_AIR_TRANSPARENT)
+			btmt6878_sco_start(bt, hci_handle(le16_to_cpu(sync->handle)));
+		else
+			bt_dev_warn(bt->hdev, "no sound with air mode %u", sync->air_mode);
+	} else if (skb->data[0] == HCI_EV_DISCONN_COMPLETE) {
+		const struct hci_ev_disconn_complete *disc = ev;
+
+		if (len >= sizeof(*disc) && !disc->status &&
+		    hci_handle(le16_to_cpu(disc->handle)) == bt->sco_handle)
+			btmt6878_sco_stop(bt);
+	}
+}
+
 /* length of the packet with its type byte, 0 if there is too little of it to know */
 static int btmt6878_packet_len(const u8 *h, u32 avail)
 {
@@ -227,6 +400,21 @@ static void btmt6878_recv_event(struct btmt6878 *bt, struct sk_buff *skb)
 	}
 
 	btmt6878_fix_features(skb);
+	btmt6878_sco_event(bt, skb);
+	hci_recv_frame(bt->hdev, skb);
+}
+
+/* the firmware sends its own reports as data for connections that do not exist */
+static void btmt6878_recv_acl(struct btmt6878 *bt, struct sk_buff *skb)
+{
+	switch (le16_to_cpu(hci_acl_hdr(skb)->handle)) {
+	case 0x05fe:	/* log */
+	case 0x05ff:	/* log */
+	case 0x2efd:	/* state of the radio, after a connection was made */
+		hci_recv_diag(bt->hdev, skb);
+		return;
+	}
+
 	hci_recv_frame(bt->hdev, skb);
 }
 
@@ -237,6 +425,7 @@ static void btmt6878_fail(struct btmt6878 *bt)
 		return;
 
 	WRITE_ONCE(bt->dead, true);
+	btmt6878_sco_stop(bt);
 	hci_reset_dev(bt->hdev);
 }
 
@@ -287,6 +476,8 @@ static void btmt6878_rx(struct btmt6878 *bt)
 		bt->hdev->stat.byte_rx += len;
 		if (h[0] == HCI_EVENT_PKT)
 			btmt6878_recv_event(bt, skb);
+		else if (h[0] == HCI_ACLDATA_PKT)
+			btmt6878_recv_acl(bt, skb);
 		else
 			hci_recv_frame(bt->hdev, skb);
 	}
@@ -330,6 +521,21 @@ static int btmt6878_send(struct hci_dev *hdev, struct sk_buff *skb)
 	u8 type = hci_skb_pkt_type(skb);
 	int ret;
 
+	if (type == HCI_SCODATA_PKT) {
+		/* without a transparent connection there is no place for it */
+		if (test_bit(0, &bt->sco_on) && skb->len > HCI_SCO_HDR_SIZE &&
+		    kfifo_avail(&bt->sco_tx) >= skb->len - HCI_SCO_HDR_SIZE) {
+			kfifo_in(&bt->sco_tx, skb->data + HCI_SCO_HDR_SIZE,
+				 skb->len - HCI_SCO_HDR_SIZE);
+			hdev->stat.byte_tx += skb->len;
+			hdev->stat.sco_tx++;
+		} else {
+			hdev->stat.err_tx++;
+		}
+		kfree_skb(skb);
+		return 0;
+	}
+
 	ret = skb_cow_head(skb, 1);
 	if (ret)
 		return ret;
@@ -349,9 +555,6 @@ static int btmt6878_send(struct hci_dev *hdev, struct sk_buff *skb)
 		break;
 	case HCI_ACLDATA_PKT:
 		hdev->stat.acl_tx++;
-		break;
-	case HCI_SCODATA_PKT:
-		hdev->stat.sco_tx++;
 		break;
 	}
 	kfree_skb(skb);
@@ -446,6 +649,7 @@ static int btmt6878_close(struct hci_dev *hdev)
 	scoped_guard(mutex, &bt->tx_lock)
 		WRITE_ONCE(bt->dead, true);
 	btmt6878_irq_disable(bt);
+	btmt6878_sco_stop(bt);
 	bt->opened = false;
 	reset_control_assert(bt->rst);
 	pm_runtime_put_sync(bt->dev);
@@ -470,11 +674,15 @@ static int btmt6878_probe(struct platform_device *pdev)
 	bt->dead = true;
 	mutex_init(&bt->tx_lock);
 	init_completion(&bt->wmt_done);
+	INIT_KFIFO(bt->sco_tx);
 	platform_set_drvdata(pdev, bt);
 
 	bt->irq = platform_get_irq(pdev, 0);
 	if (bt->irq < 0)
 		return bt->irq;
+	bt->sco_irq = platform_get_irq(pdev, 1);
+	if (bt->sco_irq < 0)
+		return bt->sco_irq;
 
 	/* the parent uses the registers around them, so they are not requested here */
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
@@ -483,6 +691,15 @@ static int btmt6878_probe(struct platform_device *pdev)
 	bt->db = devm_ioremap(dev, res->start, resource_size(res));
 	if (!bt->db)
 		return -ENOMEM;
+
+	bt->sco_reg = devm_platform_ioremap_resource(pdev, 1);
+	if (IS_ERR(bt->sco_reg))
+		return PTR_ERR(bt->sco_reg);
+	bt->sco_mem = devm_platform_get_and_ioremap_resource(pdev, 2, &res);
+	if (IS_ERR(bt->sco_mem))
+		return PTR_ERR(bt->sco_mem);
+	if (resource_size(res) < SCO_MEM_SIZE)
+		return -EINVAL;
 
 	np = of_parse_phandle(dev->of_node, "memory-region", 0);
 	mem = np ? of_reserved_mem_lookup(np) : NULL;
@@ -529,12 +746,19 @@ static int btmt6878_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_free;
 
+	ret = devm_request_threaded_irq(dev, bt->sco_irq, NULL, btmt6878_sco_irq,
+					IRQF_ONESHOT | IRQF_NO_AUTOEN, "btmt6878-voice", bt);
+	if (ret)
+		goto err_irq;
+
 	ret = hci_register_dev(hdev);
 	if (ret < 0)
-		goto err_irq;
+		goto err_sco_irq;
 
 	return 0;
 
+err_sco_irq:
+	devm_free_irq(dev, bt->sco_irq, bt);
 err_irq:
 	devm_free_irq(dev, bt->irq, bt);
 err_free:
@@ -547,6 +771,7 @@ static void btmt6878_remove(struct platform_device *pdev)
 	struct btmt6878 *bt = platform_get_drvdata(pdev);
 
 	hci_unregister_dev(bt->hdev);
+	devm_free_irq(&pdev->dev, bt->sco_irq, bt);
 	devm_free_irq(&pdev->dev, bt->irq, bt);
 	hci_free_dev(bt->hdev);
 }
@@ -560,6 +785,7 @@ static int btmt6878_suspend(struct device *dev)
 		scoped_guard(mutex, &bt->tx_lock)
 			WRITE_ONCE(bt->dead, true);
 		btmt6878_irq_disable(bt);
+		btmt6878_sco_stop(bt);
 		reset_control_assert(bt->rst);
 	}
 

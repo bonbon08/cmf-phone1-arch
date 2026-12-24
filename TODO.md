@@ -280,7 +280,7 @@ by `initramfs/init` right before the vendor module it replaces.
      `drive-strength`.
      Upstream candidate: the error code of a missing firmware file ends up as capability bits
      (`mt792x_core.c`).
-  8. ~~Bluetooth~~ **works since 24 Dec (runs 107-109)**: own driver `drivers/bluetooth/btmt6878.c`,
+  8. ~~Bluetooth~~ **works since 24 Dec (runs 107-111)**: own driver `drivers/bluetooth/btmt6878.c`,
      a child of the radio subsystem (`mt6878-consys.c` has the core's power sequence and its reset
      line). The bootloader has loaded the firmware; HCI packets go through two rings in its memory
      (the vendor's "BEIF"). The core is off while the HCI device is closed; the first start
@@ -291,10 +291,19 @@ by `initramfs/init` right before the vendor module it replaces.
      dozens of times off and on, restart after a provoked firmware crash,
      suspend with `pm_test` "devices", unloading while it is on, the address service after
      loading the driver twice.
-     Not tested: pairing, audio (A2DP, calls), keyboards and mice, transfer speed, real sleep,
+     With a PC as the other side (runs 110, 111): pairing (without a code), data over classic
+     Bluetooth at 131 kB/s out and 148 kB/s in without a wrong byte, music (A2DP) to the PC, a
+     test tone without a gap. Voice (HFP with mSBC) in both directions without a gap; switching
+     off, a firmware crash and unloading in the middle of it, voice works again after each.
+     Voice does not go through HCI in this chip but through a memory of its own; the driver makes
+     HCI packets of it, so PipeWire needs nothing special. The memory holds the coded data,
+     therefore the older CVSD (headsets without mSBC) stays silent: it would need a coder.
+     Not tested: real headphones, keyboards and mice, pairing with a code, real calls (no modem), the
+     phone's own microphone and speaker (no sound driver yet), real sleep,
      the address service at a normal boot.
      Findings: the firmware claims support for synchronization trains and the newer codec commands but refuses them
-     (the driver hides both); it often switches off before it answers the command for that; with
+     (the driver hides both); it reports its state as data for a connection that does not exist
+     (0x2efd, passed on as a diagnostic packet); it often switches off before it answers the command for that; with
      "no preference" as transmit power, which 7.3 asks for, it advertises with only -22 dBm. The
      vendor kernel gets the same values for the same commands. A PC did not see
      the phone's LE advertising in short tests, under either kernel; cause open.

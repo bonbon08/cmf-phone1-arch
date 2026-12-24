@@ -316,8 +316,11 @@ the kernel: HCI packets go through two rings behind the firmware, and a register
 as a doorbell. The radio subsystem's driver switches the core on. The controller has no address of
 its own: the service `tetris-bt-addr@hci0`, started by a udev rule, reads the phone's address from
 `nvdata` (`APCFG/APRDEB/BT_Addr`) and hands it to the kernel. The bridge `tetris-bt-bridge` is not
-needed there. Tested are scans, an LE connection, use beside Wi-Fi, a firmware crash and
-suspend (`pm_test`); pairing and audio are not.
+needed there. Voice does not go through the rings but through a small memory with an interrupt of
+its own; the driver turns it into ordinary HCI packets. That works for mSBC, which PipeWire codes
+itself, but not for the older CVSD. Tested are scans, pairing, data, music and voice with a PC as
+the other side, use beside Wi-Fi, a firmware crash and suspend (`pm_test`); real headphones and
+input devices are not.
 
 
 The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
