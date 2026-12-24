@@ -1964,10 +1964,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..cd9a25bec
+index 000000000..75adae97c
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,103 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -2062,3 +2062,12 @@ index 000000000..cd9a25bec
 +CONFIG_UHID=m
 +# suspend tests without sleeping (/sys/power/pm_test)
 +CONFIG_PM_DEBUG=y
++# hotspot: NetworkManager shares the connection with nftables rules
++CONFIG_NF_TABLES=m
++CONFIG_NF_TABLES_INET=y
++CONFIG_NF_TABLES_IPV4=y
++CONFIG_NF_TABLES_IPV6=y
++CONFIG_NFT_CT=m
++CONFIG_NFT_MASQ=m
++CONFIG_NFT_NAT=m
++CONFIG_NFT_REJECT=m

@@ -265,9 +265,15 @@ by `initramfs/init` right before the vendor module it replaces.
      mode): joined twice at the first try with the final driver, address by DHCP, 100 MB download
      at 3.7 MB/s, 20 of 20 pings beside it. The firmware drops frames for a station it is still
      setting up, so the driver waits for its answer before the association is confirmed.
-     Not tested: hotspot through NetworkManager (`mode shared` needs `dnsmasq`, not installed)
-     and with internet access, several clients, 5 GHz, power saving clients over a longer time,
-     hotspot and station at the same time, a firmware crash with the hotspot on. No 802.11ax there.
+     Through NetworkManager since run 112: `tetris-hotspot on|off|status` (rootfs, needs
+     `dnsmasq`, now in the package list). In a Wi-Fi network the phone stays connected and the
+     hotspot runs beside it on the same channel (second interface `ap0`), else it takes `wlan0`.
+     Sharing the connection (DHCP, DNS, NAT with nftables) was tested with a simulated client (a
+     network namespace on the phone), switching on and off ten times, and four forced firmware
+     restarts with both running: the network was back after 12 s, the hotspot was up again for
+     NetworkManager (whether it is on the air then was not checked).
+     Not tested: a real device on the hotspot of `tetris-hotspot`, several clients, 5 GHz,
+     power saving clients over a longer time. No 802.11ax there.
      Next: `runtime-pm` together with `deep-sleep` (debugfs) lost all pings in one of three tries
      and once a command, so both stay off;
      the regulatory power limits (`SET_RATE_TX_POWER` is dropped, the limits in the calibration
@@ -338,7 +344,10 @@ by `initramfs/init` right before the vendor module it replaces.
   from 1 Nov, kernel build #1). Watch whether it happens again.
 - **Charger asleep on a PC port at end of charge** (vendor kernel): power ready 0, IBUS 0, the
   battery carries the load (-30 to -70 mA). Seen with the vendor driver; unclear whether it is
-  intended. Check with a wall charger.
+  intended. Check with a wall charger. Run 112 (7.3) explains it: behind the PC's hub and cable the
+  input sags by about 1.8 mV per mA, down to the charger's limit of 4.4 V at 275 mA; with the
+  battery at 4.33 V too little is left and the charger stops for a moment. A higher limit (4.5
+  to 4.7 V) was tried and only takes less current, so it stays at the vendor's 4.4 V.
 - Android `charger` service in the Halium container restarts every 5 s ("cannot set
   capabilities for charger"): harmless, but noise and wakeups; could be disabled in the container.
 - **Nothing shell on the phone is old**: the installed nothing-de 0.1.0 is from 14 Nov (Nothing_Wayland

@@ -192,6 +192,7 @@ start can be shown on the phone with `systemd-analyze critical-chain`.
 | `tetris-android-start-modem` | sh | starts the modem CPU via `ccci_mdinit` |
 | `tetris-wlan-on` | sh | switches Wi-Fi on once the calibration is finished |
 | `tetris-wlan-nvram` | sh | mainline kernel: fetches the Wi-Fi calibration file and starts the driver again |
+| `tetris-hotspot` | sh | `on [name [password]]`, `off`, `status`: Wi-Fi hotspot through NetworkManager that shares the connection; tested on the mainline kernel only |
 | `tetris-bt-addr` | sh | mainline kernel: hands the Bluetooth address from `nvdata` to the controller |
 | `tetris-bt-start` | sh | starts the Bluetooth bridge. The device address comes from `nvdata` (`APCFG/APRDEB/BT_Addr`) |
 

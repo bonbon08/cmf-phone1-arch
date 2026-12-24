@@ -321,7 +321,9 @@ mit echtem Schlaf). Das Stromsparen der Firmware bleibt aus, weil es in Tests Pa
 
 Als Hotspot sendet die Firmware die Beacons selbst, der Treiber gibt ihr den Inhalt. Frames an ein
 Gerät, das sie gerade erst einrichtet, verwirft sie; deshalb wartet der Treiber auf ihre Antwort,
-bevor die Anmeldung bestätigt wird. Getestet mit einem Gerät, noch nicht über NetworkManager.
+bevor die Anmeldung bestätigt wird. Getestet mit einem Gerät. Er kann neben der Verbindung zu einem
+WLAN laufen, auf demselben Kanal; `tetris-hotspot` richtet das über NetworkManager ein (getestet mit
+einem simulierten Gerät).
 
 Bluetooth hat einen kleinen eigenen Treiber, `mainline/drivers/bluetooth/btmt6878.c`, denn Mainlines
 MediaTek-Treiber kennen nur Chips an USB, SDIO oder einer seriellen Leitung. Hier teilt sich der
