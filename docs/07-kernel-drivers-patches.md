@@ -324,6 +324,16 @@ itself, but not for the older CVSD. Tested are scans, pairing, data, music and v
 the other side, use beside Wi-Fi, a firmware crash and suspend (`pm_test`); real headphones and
 input devices are not.
 
+Sound needs three parts. The audio front end of the SoC (`mainline/sound/soc/mediatek/mt6878/`, on
+MediaTek's common code) moves the samples between memory and its ports: I2S port 4 with the
+speaker amplifier (mainline's `aw88261`), and the serial connection to the MT6369 PMIC. Its codec
+(`mainline/sound/soc/codecs/mt6369.c`) has the headphone and earpiece drivers and one microphone
+channel, used at a time for the phone's or the headset's microphone. The codec's 26 MHz clock is an
+output of the MT6685 clock chip (`clk-mt6685.c`). The PMIC sends its data with a clock of its own;
+when the card starts, it finds out by test pulses at which phase to sample them. Everything runs
+at 48 kHz, PipeWire converts the rest. The UCM profile `conf.d/mt6878` offers speaker, headphones,
+earpiece and both microphones. There is no jack detection yet, so headphones are chosen by hand,
+and they are not tested; speaker, earpiece and microphone are.
 
 The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
 power and clocks, our tree adds the MT6878 to the two drivers that talk to it. Mesa supports the

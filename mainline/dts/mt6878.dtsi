@@ -459,6 +459,32 @@
 			status = "disabled";
 		};
 
+		afe: audio-controller@11050000 {
+			compatible = "mediatek,mt6878-afe";
+			reg = <0 0x11050000 0 0x9000>;
+			interrupts = <GIC_SPI 392 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+				 <&topckgen CLK_TOP_AUDIO_H_SEL>,
+				 <&pericfg_ao CLK_PERAOP_AUDIO0>,
+				 <&pericfg_ao CLK_PERAOP_AUDIO1>,
+				 <&pericfg_ao CLK_PERAOP_AUDIO2>,
+				 <&topckgen CLK_TOP_AUD_2_SEL>,
+				 <&topckgen CLK_TOP_AUD_ENGEN2_SEL>;
+			clock-names = "intbus", "h", "slv", "mst", "intbus-peri",
+				      "apll2", "engen2";
+			assigned-clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+					  <&topckgen CLK_TOP_AUDIO_H_SEL>,
+					  <&topckgen CLK_TOP_AUD_2_SEL>,
+					  <&topckgen CLK_TOP_AUD_ENGEN2_SEL>;
+			assigned-clock-parents = <&topckgen CLK_TOP_TCK_26M_MX9>,
+						 <&topckgen CLK_TOP_TCK_26M_MX9>,
+						 <&topckgen CLK_TOP_APLL2>,
+						 <&topckgen CLK_TOP_APLL2_D4>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_AUDIO>;
+			mediatek,topckgen = <&topckgen>;
+			status = "disabled";
+		};
+
 		/*
 		 * USB 2.0 dual-role controller and its PHY. No power domain driver yet: the
 		 * SSUSB domain stays as the bootloader left it (it uses USB for fastboot).
@@ -711,6 +737,13 @@
 
 				power-domain@0 {
 					reg = <MT6878_POWER_DOMAIN_CONN>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@1 {
+					reg = <MT6878_POWER_DOMAIN_AUDIO>;
+					clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>;
+					clock-names = "audio";
 					#power-domain-cells = <0>;
 				};
 			};

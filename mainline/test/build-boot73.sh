@@ -25,7 +25,7 @@ CLANG=$R/toolchain/clang-r487747c/bin/clang
 MK=(make -C "$T" ARCH=arm64 LLVM=1 O="$B")
 
 # follow mainline/: drivers, headers, bindings, device trees, config fragment
-(cd "$R/mainline" && find drivers include Documentation -type f) | while read -r f; do
+(cd "$R/mainline" && find drivers sound include Documentation -type f) | while read -r f; do
     cmp -s "$R/mainline/$f" "$T/$f" || install -Dm644 "$R/mainline/$f" "$T/$f"
 done
 for f in "$R"/mainline/dts/*; do
@@ -70,7 +70,7 @@ install -m755 "$R/mainline/test/boot73/init" "$I/init"
 install -m755 "$R/mainline/test/boot73/guard" "$I/guard"
 # firmware the ports load (from scripts/extract-vendor.sh)
 install -Dm644 "$OUT/vendor-extract/vendor/firmware/haptic_config.bin" "$I/lib/firmware/haptic_config.bin"
-install -Dm644 "$OUT/vendor-extract/vendor/firmware/aw882xx_acf.bin" "$I/lib/firmware/aw88261_acf.bin"
+install -Dm644 "$OUT/vendor-extract/vendor/firmware/aw882xx_acf.bin" "$I/lib/firmware/aw882xx_acf.bin"
 "$CLANG" --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector \
     -fuse-ld=lld -o "$I/bin/reboot-mode" "$R/initramfs/tools/reboot-mode.c"
 "$CLANG" --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector \
@@ -78,7 +78,7 @@ install -Dm644 "$OUT/vendor-extract/vendor/firmware/aw882xx_acf.bin" "$I/lib/fir
 "$CLANG" --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector \
     -fuse-ld=lld -o "$I/bin/mmio" "$R/initramfs/tools/mmio.c"
 for m in mt6375-adc mt6375-charger mt6375-gauge tcpci_mt6375 focaltech-ft3519 rt6010-haptic \
-         leds-lm3644 fsa4480 snd-soc-aw88261 panthor; do
+         leds-lm3644 fsa4480 snd-soc-aw88261 snd-soc-mt6369 mt6878-afe-pcm mt6878-card panthor; do
     modprobe -d "$S" -S "$KVER" --show-depends "$m" | awk '$1 == "insmod" { print $2 }'
 done | sort -u | while read -r ko; do
     rel=${ko#"$S/lib/modules/$KVER/"}

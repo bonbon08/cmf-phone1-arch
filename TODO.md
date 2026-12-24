@@ -51,7 +51,7 @@ from the vendor charger and gauge (charging and battery level would stop).
   `mainline/drivers/power/supply/mt6375-gauge.c` (checked read-only on the phone through
   i2c-dev: ids, RT2 bank, IRQ masks, every charger field decodes to the vendor driver's values)
 - HL5280 audio switch = mainline `fsa4480` (`mainline/dts/tetris-hl5280-audioswitch.dtsi`)
-- AW88261 speaker amp = mainline `aw88261` with the vendor `aw882xx_acf.bin`
+- (in use since 24 Dec, see "Sound" below) AW88261 speaker amp = mainline `aw88261` with the vendor `aw882xx_acf.bin`
   (`mainline/dts/tetris-aw88261-speaker.dtsi`, checker `mainline/tests/check_aw88261_acf.py`)
 
 ### Done on the vendor kernel, built for 7.3
@@ -305,7 +305,7 @@ by `initramfs/init` right before the vendor module it replaces.
      HCI packets of it, so PipeWire needs nothing special. The memory holds the coded data,
      therefore the older CVSD (headsets without mSBC) stays silent: it would need a coder.
      Not tested: real headphones, keyboards and mice, pairing with a code, real calls (no modem), the
-     phone's own microphone and speaker (no sound driver yet), real sleep,
+     phone's own microphone and speaker during Bluetooth voice, real sleep,
      the address service at a normal boot.
      Findings: the firmware claims support for synchronization trains and the newer codec commands but refuses them
      (the driver hides both); it reports its state as data for a connection that does not exist
@@ -315,7 +315,24 @@ by `initramfs/init` right before the vendor module it replaces.
      the phone's LE advertising in short tests, under either kernel; cause open.
      Next: the core's sleep mode (it stays awake while Bluetooth is on), keeping the
      calibration over a restart, the modem's coexistence signal once there is a modem.
-  9. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
+  9. ~~Sound~~ **works since 24 Dec (runs 113-116)**: audio front end and card
+     (`mainline/sound/soc/mediatek/mt6878/`), codec of the MT6369 (`sound/soc/codecs/mt6369.c`),
+     its 26 MHz clock from the MT6685 (`clk-mt6685.c`), UCM profile `conf.d/mt6878`.
+     Tested: speaker, earpiece and microphone, alone, together and while switching; S16/S24/S32,
+     periods from 48 to 4800 frames; with the power domain off in between; the profiles in PipeWire;
+     loading and unloading. With a 1 kHz tone the microphone hears speaker and earpiece (only
+     levels were measured, nothing recorded); the earpiece's level is within 1 dB of the vendor
+     kernel's and its registers are the same. The calibration of the data lines from the PMIC gives
+     the same phases every time (3 and 4, vendor 3 and 3).
+     Not tested: headphones and headset microphone (the output switches on, nothing was plugged in),
+     listening by ear, sleep.
+     Findings: ASoC switches the pins of a component itself when streams open and close; doing it
+     in runtime PM as well corrupts the pin controller's records (crash in run 115).
+     The first result of the calibration may still belong to the phase before.
+     Next: jack detection (accdet of the MT6369), then the headset buttons; gain for the two channels of the
+     headphones and DC trim, which the vendor does; the vendor raises the MT6363's VS1 during
+     capture, we do not.
+  10. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.
 - **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`
