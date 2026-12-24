@@ -842,10 +842,10 @@ index 000000000..8172e80de
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..680869a7c
+index 000000000..10031be66
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,717 @@
+@@ -0,0 +1,719 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -1535,11 +1535,13 @@ index 000000000..680869a7c
 +				reset-names = "consys";
 +			};
 +
-+			/* the doorbells; the data goes through the firmware's memory */
++			/* the doorbells (the data goes through the firmware's memory), then voice */
 +			consys_bt: bluetooth@1803f000 {
 +				compatible = "mediatek,mt6878-bluetooth";
-+				reg = <0 0x1803f000 0 0x100>;
-+				interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH 0>;
++				reg = <0 0x1803f000 0 0x100>, <0 0x18830000 0 0x2000>,
++				      <0 0x18840000 0 0x20000>;
++				interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH 0>,
++					     <GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH 0>;
 +				resets = <&consys MT6878_CONSYS_RST_BT>;
 +			};
 +		};

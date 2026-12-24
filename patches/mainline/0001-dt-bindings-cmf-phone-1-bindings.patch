@@ -511,10 +511,10 @@ index 000000000..e87852fee
 +    };
 diff --git a/Documentation/devicetree/bindings/net/bluetooth/mediatek,mt6878-bluetooth.yaml b/Documentation/devicetree/bindings/net/bluetooth/mediatek,mt6878-bluetooth.yaml
 new file mode 100644
-index 000000000..012f02a92
+index 000000000..b2c4a6641
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/net/bluetooth/mediatek,mt6878-bluetooth.yaml
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,70 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +%YAML 1.2
 +---
@@ -539,11 +539,15 @@ index 000000000..012f02a92
 +    const: mediatek,mt6878-bluetooth
 +
 +  reg:
-+    maxItems: 1
-+    description: doorbell registers
++    items:
++      - description: doorbell registers
++      - description: registers for voice
++      - description: memory for voice
 +
 +  interrupts:
-+    maxItems: 1
++    items:
++      - description: HCI packets
++      - description: voice
 +
 +  resets:
 +    maxItems: 1
@@ -573,8 +577,10 @@ index 000000000..012f02a92
 +
 +        bluetooth@1803f000 {
 +            compatible = "mediatek,mt6878-bluetooth";
-+            reg = <0 0x1803f000 0 0x100>;
-+            interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH>;
++            reg = <0 0x1803f000 0 0x100>, <0 0x18830000 0 0x2000>,
++                  <0 0x18840000 0 0x20000>;
++            interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH>,
++                         <GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH>;
 +            resets = <&consys MT6878_CONSYS_RST_BT>;
 +            memory-region = <&consys_mem>;
 +        };

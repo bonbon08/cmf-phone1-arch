@@ -329,8 +329,11 @@ Kern Speicher mit dem Kernel: HCI-Pakete laufen durch zwei Ringe hinter der Firm
 Register pro Seite dient als Klingel. Eingeschaltet wird der Kern vom Treiber des Funkteils. Der
 Controller hat keine eigene Adresse: Der Dienst `tetris-bt-addr@hci0`, den eine udev-Regel startet,
 liest die Adresse des Handys aus `nvdata` (`APCFG/APRDEB/BT_Addr`) und gibt sie dem Kernel. Die
-Brücke `tetris-bt-bridge` braucht es dort nicht. Getestet sind Suche, eine LE-Verbindung, Betrieb neben WLAN,
-ein Firmware-Absturz und Standby (`pm_test`), nicht aber Kopplung und Ton.
+Brücke `tetris-bt-bridge` braucht es dort nicht. Sprache läuft nicht durch die Ringe, sondern durch
+einen kleinen Speicher mit eigenem Interrupt; der Treiber macht daraus gewöhnliche HCI-Pakete. Das
+geht mit mSBC, das PipeWire selbst kodiert, nicht aber mit dem älteren CVSD. Getestet sind Suche,
+Kopplung, Daten, Musik und Sprache mit einem PC als Gegenstelle, Betrieb neben WLAN, ein
+Firmware-Absturz und Standby (`pm_test`), nicht aber echte Kopfhörer und Eingabegeräte.
 
 
 Die GPU läuft mit Mainlines `panthor`: Ihre Firmware (GPUEB) schaltet Strom und
