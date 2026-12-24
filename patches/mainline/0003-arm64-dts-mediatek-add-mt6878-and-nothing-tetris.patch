@@ -1951,14 +1951,15 @@ index 000000000..72e9a92f5
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi b/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi
 new file mode 100644
-index 000000000..e881545eb
+index 000000000..6c52af14d
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,128 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * CMF Phone 1 (Tetris): the MT6363 (main) and MT6369 (second) PMICs on SPMI, slave IDs 4
-+ * and 5 as in the vendor device tree, and the MT6685 clock chip (ID 9). Only the regulators our devices use are described;
++ * and 5 as in the vendor device tree, and the MT6685 clock chip with
++ * the real-time clock (ID 9). Only the regulators our devices use are described;
 + * the others are registered without constraints and stay as the bootloader left them.
 + */
 +#include <dt-bindings/clock/mediatek,mt6685-clk.h>
@@ -2030,7 +2031,7 @@ index 000000000..e881545eb
 +		/* headphones, earpiece and microphones */
 +		mt6369_codec: codec {
 +			compatible = "mediatek,mt6369-codec";
-+			clocks = <&mt6685 MT6685_CLK_XO_BBCK5>;
++			clocks = <&mt6685_clk MT6685_CLK_XO_BBCK5>;
 +			clock-names = "dcxo";
 +			vaud28-supply = <&mt6369_vaud28>;
 +			#sound-dai-cells = <0>;
@@ -2066,11 +2067,20 @@ index 000000000..e881545eb
 +		};
 +	};
 +
-+	mt6685: clock-controller@9 {
++	pmic@9 {
 +		compatible = "mediatek,mt6685";
 +		reg = <0x9 SPMI_USID>;
-+		clocks = <&clk26m>;
-+		#clock-cells = <1>;
++
++		mt6685_clk: clock-controller {
++			compatible = "mediatek,mt6685-clk";
++			clocks = <&clk26m>;
++			#clock-cells = <1>;
++		};
++
++		rtc {
++			compatible = "mediatek,mt6685-rtc";
++			interrupts = <0x9 0 IRQ_TYPE_LEVEL_HIGH>;
++		};
 +	};
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-rt6010-haptic.dtsi b/arch/arm64/boot/dts/mediatek/tetris-rt6010-haptic.dtsi
@@ -2098,10 +2108,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..834b91f2e
+index 000000000..951ac44f0
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,109 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -2134,7 +2144,9 @@ index 000000000..834b91f2e
 +CONFIG_LEDS_LM3644=m
 +CONFIG_TYPEC_MUX_FSA4480=m
 +CONFIG_SND_SOC_AW88261=m
++CONFIG_MFD_MT6685=y
 +CONFIG_COMMON_CLK_MT6685=y
++CONFIG_RTC_DRV_MT6685=y
 +CONFIG_SND_SOC_MT6369=m
 +CONFIG_SND_SOC_MT6878=m
 +CONFIG_SND_SOC_MT6878_CARD=m

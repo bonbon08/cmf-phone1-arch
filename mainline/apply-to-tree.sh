@@ -29,6 +29,8 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/pinctrl/mediatek/pinctrl-mtk-mt6878.h \
          drivers/spmi/spmi-mtk-pmif.c \
          drivers/mfd/mtk-spmi-pmic.c \
+         drivers/mfd/mt6685.c \
+         drivers/rtc/rtc-mt6685.c \
          drivers/regulator/mt6363-regulator.c \
          drivers/regulator/mt6369-regulator.c \
          drivers/thermal/mediatek/mt6878-lvts.c \
@@ -56,7 +58,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          include/dt-bindings/iio/adc/mediatek,mt6375-adc.h \
          Documentation/devicetree/bindings/input/richtek,rt6010-haptic.yaml \
          Documentation/devicetree/bindings/leds/ti,lm3644.yaml \
-         Documentation/devicetree/bindings/clock/mediatek,mt6685.yaml \
+         Documentation/devicetree/bindings/mfd/mediatek,mt6685.yaml \
          Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml \
          Documentation/devicetree/bindings/regulator/mediatek,mt6369-regulator.yaml \
          Documentation/devicetree/bindings/thermal/mediatek,mt6878-lvts.yaml \
@@ -356,19 +358,35 @@ insert("drivers/usb/mtu3/mtu3_plat.c",
        "\tof_property_read_u32(node, \"mediatek,u3p-dis-msk\", &ssusb->u3p_dis_msk);\n",
        "\tssusb->force_vbus = of_property_read_bool(node, \"mediatek,force-vbus\");\n",
        after=True)
-insert("drivers/usb/mtu3/mtu3_core.c",
-       "\tmtu3_set_speed(mtu, mtu->speed);\n\n\t/* Initialize the default interrupts */\n",
-       "\tif (mtu->ssusb->force_vbus) {\t/* only while the device side runs */\n"
-       "\t\t/* the forced VBUS, not the OTG signals of the PHY */\n"
+insert("drivers/usb/mtu3/mtu3_core.c", "void mtu3_start(struct mtu3 *mtu)\n",
+       "/*\n"
+       " * Without a VBUS input, force it valid, but only while the device side runs: the controller\n"
+       " * does not go to sleep with it, and the host side needs the port's own signals.\n"
+       " */\n"
+       "static void mtu3_force_vbus(struct mtu3 *mtu, bool on)\n"
+       "{\n"
+       "\tif (!mtu->ssusb->force_vbus)\n"
+       "\t\treturn;\n\n"
+       "\tif (on) {\n"
        "\t\tmtu3_clrbits(mtu->ippc_base, SSUSB_U2_CTRL(0), SSUSB_U2_PORT_OTG_SEL);\n"
-       "\t\tmtu3_setbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);\n"
-       "\t}\n")
-insert("drivers/usb/mtu3/mtu3_core.c",
-       "\tmtu->is_active = 0;\n\tmtu3_dev_power_down(mtu);\n",
-       "\tif (mtu->ssusb->force_vbus) {\t/* back to the port's own signals */\n"
+       "\t\tmtu3_setbits(mtu->mac_base, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);\n"
+       "\t} else {\n"
        "\t\tmtu3_clrbits(mtu->mac_base, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);\n"
        "\t\tmtu3_setbits(mtu->ippc_base, SSUSB_U2_CTRL(0), SSUSB_U2_PORT_OTG_SEL);\n"
-       "\t}\n")
+       "\t}\n"
+       "}\n\n")
+insert("drivers/usb/mtu3/mtu3_core.c",
+       "\tmtu3_set_speed(mtu, mtu->speed);\n\n\t/* Initialize the default interrupts */\n",
+       "\tmtu3_force_vbus(mtu, true);\n")
+insert("drivers/usb/mtu3/mtu3_core.c",
+       "\tmtu->is_active = 0;\n\tmtu3_dev_power_down(mtu);\n",
+       "\tmtu3_force_vbus(mtu, false);\n")
+insert("drivers/usb/mtu3/mtu3_core.c",
+       "\tmtu3_dev_power_down(mtu);\n}\n\nstatic void mtu3_dev_resume(",
+       "\tmtu3_force_vbus(mtu, false);\n")
+insert("drivers/usb/mtu3/mtu3_core.c",
+       "\tmtu3_intr_enable(mtu);\n}\n\n/* for non-ep0 */\n",
+       "\tmtu3_force_vbus(mtu, true);\n")
 insert("Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml", "  mediatek,u3p-dis-msk:\n",
        "  mediatek,force-vbus:\n"
        "    $ref: /schemas/types.yaml#/definitions/flag\n"
@@ -449,14 +467,40 @@ kconfig("drivers/bluetooth", "BT_MTKUART", "BT_MT6878", '''\
 make("drivers/bluetooth", "obj-$(CONFIG_BT_MTKUART)\t+= btmtkuart.o",
      "obj-$(CONFIG_BT_MT6878)\t\t+= btmt6878.o")
 
-# MT6685 clock chip and the codec of the MT6369 PMIC
-kconfig("drivers/clk/mediatek", "COMMON_CLK_MT6797", "COMMON_CLK_MT6685", '''\
-\ttristate "Clock driver for the MediaTek MT6685 clock chip"
-\tdepends on SPMI && (ARCH_MEDIATEK || COMPILE_TEST)
+# MT6685 clock chip (core, clocks, real-time clock) and the codec of the MT6369 PMIC
+kconfig("drivers/mfd", "MFD_MT6397", "MFD_MT6685", '''\
+\ttristate "MediaTek MT6685 clock chip"
+\tdepends on SPMI && OF
+\tdepends on ARCH_MEDIATEK || COMPILE_TEST
 \tselect REGMAP_SPMI
 \thelp
-\t  Say Y or M for the 26 MHz clock outputs of the MediaTek MT6685 on
-\t  the SPMI bus, which the audio codec of the MT6369 PMIC needs.
+\t  Core driver for the MediaTek MT6685 on the SPMI bus of phones. Its
+\t  26 MHz clock buffers and its real-time clock have drivers of their
+\t  own.
+
+\t  To compile this driver as a module, choose M here: the module
+\t  will be called mt6685.
+''')
+make("drivers/mfd", "obj-$(CONFIG_MFD_MT6370)\t+= mt6370.o",
+     "obj-$(CONFIG_MFD_MT6685)\t+= mt6685.o")
+kconfig("drivers/rtc", "RTC_DRV_MT7622", "RTC_DRV_MT6685", '''\
+\ttristate "MediaTek MT6685 based RTC"
+\tdepends on MFD_MT6685
+\thelp
+\t  Say Y or M for the real-time clock in the MediaTek MT6685 clock
+\t  chip.
+
+\t  To compile this driver as a module, choose M here: the module
+\t  will be called rtc-mt6685.
+''')
+make("drivers/rtc", "obj-$(CONFIG_RTC_DRV_MT6397)\t+= rtc-mt6397.o",
+     "obj-$(CONFIG_RTC_DRV_MT6685)\t+= rtc-mt6685.o")
+kconfig("drivers/clk/mediatek", "COMMON_CLK_MT6797", "COMMON_CLK_MT6685", '''\
+\ttristate "Clock driver for the MediaTek MT6685 clock chip"
+\tdepends on MFD_MT6685
+\thelp
+\t  Say Y or M for the 26 MHz clock outputs of the MediaTek MT6685,
+\t  which the audio codec of the MT6369 PMIC needs.
 
 \t  To compile this driver as a module, choose M here: the module
 \t  will be called clk-mt6685.

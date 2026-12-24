@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * MediaTek MT6685 clock chip (SPMI): the 26 MHz buffer outputs that Linux switches
+ * MediaTek MT6685 clock chip: the 26 MHz buffer outputs that Linux switches
  *
  * The bootloader and the power management firmware look after the other outputs, so only
  * XO_BBCK5, the clock of the audio codec in the PMIC, is offered.
@@ -10,8 +10,8 @@
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/platform_device.h>
 #include <linux/regmap.h>
-#include <linux/spmi.h>
 
 #include <dt-bindings/clock/mediatek,mt6685-clk.h>
 
@@ -60,13 +60,7 @@ static const struct clk_ops mt6685_clk_ops = {
 	.is_prepared = mt6685_clk_is_prepared,
 };
 
-static const struct regmap_config mt6685_regmap_config = {
-	.reg_bits = 16,
-	.val_bits = 8,
-	.max_register = 0xffff,
-};
-
-static int mt6685_probe(struct spmi_device *sdev)
+static int mt6685_clk_probe(struct platform_device *pdev)
 {
 	static const struct clk_parent_data parent = { .index = 0 };
 	const struct clk_init_data init = {
@@ -76,7 +70,7 @@ static int mt6685_probe(struct spmi_device *sdev)
 		.num_parents = 1,
 	};
 	struct clk_hw_onecell_data *data;
-	struct device *dev = &sdev->dev;
+	struct device *dev = &pdev->dev;
 	struct mt6685_clk *clk;
 	int ret;
 
@@ -85,9 +79,9 @@ static int mt6685_probe(struct spmi_device *sdev)
 	if (!clk || !data)
 		return -ENOMEM;
 
-	clk->regmap = devm_regmap_init_spmi_ext(sdev, &mt6685_regmap_config);
-	if (IS_ERR(clk->regmap))
-		return PTR_ERR(clk->regmap);
+	clk->regmap = dev_get_regmap(dev->parent, NULL);
+	if (!clk->regmap)
+		return -ENODEV;
 
 	clk->hw.init = &init;
 	ret = devm_clk_hw_register(dev, &clk->hw);
@@ -99,20 +93,20 @@ static int mt6685_probe(struct spmi_device *sdev)
 	return devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, data);
 }
 
-static const struct of_device_id mt6685_of_match[] = {
-	{ .compatible = "mediatek,mt6685" },
+static const struct of_device_id mt6685_clk_of_match[] = {
+	{ .compatible = "mediatek,mt6685-clk" },
 	{ }
 };
-MODULE_DEVICE_TABLE(of, mt6685_of_match);
+MODULE_DEVICE_TABLE(of, mt6685_clk_of_match);
 
-static struct spmi_driver mt6685_driver = {
-	.probe = mt6685_probe,
+static struct platform_driver mt6685_clk_driver = {
+	.probe = mt6685_clk_probe,
 	.driver = {
 		.name = "clk-mt6685",
-		.of_match_table = mt6685_of_match,
+		.of_match_table = mt6685_clk_of_match,
 	},
 };
-module_spmi_driver(mt6685_driver);
+module_platform_driver(mt6685_clk_driver);
 
-MODULE_DESCRIPTION("MediaTek MT6685 clock chip driver");
+MODULE_DESCRIPTION("MediaTek MT6685 clock buffer driver");
 MODULE_LICENSE("GPL");

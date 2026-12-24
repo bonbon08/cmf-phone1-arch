@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * CMF Phone 1 (Tetris): the MT6363 (main) and MT6369 (second) PMICs on SPMI, slave IDs 4
- * and 5 as in the vendor device tree, and the MT6685 clock chip (ID 9). Only the regulators our devices use are described;
+ * and 5 as in the vendor device tree, and the MT6685 clock chip with
+ * the real-time clock (ID 9). Only the regulators our devices use are described;
  * the others are registered without constraints and stay as the bootloader left them.
  */
 #include <dt-bindings/clock/mediatek,mt6685-clk.h>
@@ -73,7 +74,7 @@
 		/* headphones, earpiece and microphones */
 		mt6369_codec: codec {
 			compatible = "mediatek,mt6369-codec";
-			clocks = <&mt6685 MT6685_CLK_XO_BBCK5>;
+			clocks = <&mt6685_clk MT6685_CLK_XO_BBCK5>;
 			clock-names = "dcxo";
 			vaud28-supply = <&mt6369_vaud28>;
 			#sound-dai-cells = <0>;
@@ -109,10 +110,19 @@
 		};
 	};
 
-	mt6685: clock-controller@9 {
+	pmic@9 {
 		compatible = "mediatek,mt6685";
 		reg = <0x9 SPMI_USID>;
-		clocks = <&clk26m>;
-		#clock-cells = <1>;
+
+		mt6685_clk: clock-controller {
+			compatible = "mediatek,mt6685-clk";
+			clocks = <&clk26m>;
+			#clock-cells = <1>;
+		};
+
+		rtc {
+			compatible = "mediatek,mt6685-rtc";
+			interrupts = <0x9 0 IRQ_TYPE_LEVEL_HIGH>;
+		};
 	};
 };
