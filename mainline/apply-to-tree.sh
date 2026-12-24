@@ -25,6 +25,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/clk/mediatek/clk-mt6878-topckgen.c \
          drivers/clk/mediatek/clk-mt6878-vlpckgen.c \
          drivers/clk/mediatek/clk-mt6878-peri.c \
+         drivers/clk/mediatek/clk-mt6685.c \
          drivers/pinctrl/mediatek/pinctrl-mtk-mt6878.h \
          drivers/spmi/spmi-mtk-pmif.c \
          drivers/mfd/mtk-spmi-pmic.c \
@@ -45,13 +46,17 @@ for f in drivers/input/misc/rt6010-haptic.c \
          sound/soc/mediatek/mt6878/mt6878-reg.h \
          sound/soc/mediatek/mt6878/mt6878-afe-pcm.c \
          sound/soc/mediatek/mt6878/mt6878-card.c \
+         sound/soc/codecs/mt6369.c \
+         sound/soc/codecs/mt6369.h \
          include/linux/regulator/mt6369-regulator.h \
+         include/dt-bindings/clock/mediatek,mt6685-clk.h \
          include/dt-bindings/clock/mediatek,mt6878-clk.h \
          include/dt-bindings/power/mediatek,mt6878-power.h \
          include/dt-bindings/reset/mediatek,mt6878-consys.h \
          include/dt-bindings/iio/adc/mediatek,mt6375-adc.h \
          Documentation/devicetree/bindings/input/richtek,rt6010-haptic.yaml \
          Documentation/devicetree/bindings/leds/ti,lm3644.yaml \
+         Documentation/devicetree/bindings/clock/mediatek,mt6685.yaml \
          Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml \
          Documentation/devicetree/bindings/regulator/mediatek,mt6369-regulator.yaml \
          Documentation/devicetree/bindings/thermal/mediatek,mt6878-lvts.yaml \
@@ -444,6 +449,35 @@ kconfig("drivers/bluetooth", "BT_MTKUART", "BT_MT6878", '''\
 make("drivers/bluetooth", "obj-$(CONFIG_BT_MTKUART)\t+= btmtkuart.o",
      "obj-$(CONFIG_BT_MT6878)\t\t+= btmt6878.o")
 
+# MT6685 clock chip and the codec of the MT6369 PMIC
+kconfig("drivers/clk/mediatek", "COMMON_CLK_MT6797", "COMMON_CLK_MT6685", '''\
+\ttristate "Clock driver for the MediaTek MT6685 clock chip"
+\tdepends on SPMI && (ARCH_MEDIATEK || COMPILE_TEST)
+\tselect REGMAP_SPMI
+\thelp
+\t  Say Y or M for the 26 MHz clock outputs of the MediaTek MT6685 on
+\t  the SPMI bus, which the audio codec of the MT6369 PMIC needs.
+
+\t  To compile this driver as a module, choose M here: the module
+\t  will be called clk-mt6685.
+''')
+make("drivers/clk/mediatek", "obj-$(CONFIG_COMMON_CLK_MT6797) += clk-mt6797.o",
+     "obj-$(CONFIG_COMMON_CLK_MT6685) += clk-mt6685.o")
+kconfig("sound/soc/codecs", "SND_SOC_MT6660", "SND_SOC_MT6369", '''\
+\ttristate "MediaTek MT6369 PMIC audio codec"
+\tdepends on MFD_MTK_SPMI_PMIC
+\thelp
+\t  Say Y or M for the codec in the MediaTek MT6369 PMIC: headphones,
+\t  earpiece and microphones.
+
+\t  To compile this driver as a module, choose M here: the module
+\t  will be called snd-soc-mt6369.
+''')
+insert("sound/soc/codecs/Makefile", "snd-soc-mt6359-y := mt6359.o\n",
+       "snd-soc-mt6369-y := mt6369.o\n")
+make("sound/soc/codecs", "obj-$(CONFIG_SND_SOC_MT6359)\t+= snd-soc-mt6359.o",
+     "obj-$(CONFIG_SND_SOC_MT6369)\t+= snd-soc-mt6369.o")
+
 kconfig("sound/soc/mediatek", "SND_SOC_MT7986", "SND_SOC_MT6878", '''\
 \ttristate "ASoC support for MediaTek MT6878 chip"
 \tdepends on ARCH_MEDIATEK || COMPILE_TEST
@@ -452,14 +486,16 @@ kconfig("sound/soc/mediatek", "SND_SOC_MT7986", "SND_SOC_MT6878", '''\
 \tselect SND_SOC_MEDIATEK
 \thelp
 \t  Say Y or M for the audio front end of the MediaTek MT6878
-\t  (Dimensity 7300): playback to the I2S port of the speaker.
+\t  (Dimensity 7300): the I2S port of the speaker and the
+\t  codec of the PMIC.
 
 \t  To compile this driver as a module, choose M here: the module
 \t  will be called mt6878-afe-pcm.
 
 config SND_SOC_MT6878_CARD
 \ttristate "Sound card of phones with the MediaTek MT6878"
-\tdepends on SND_SOC_MT6878
+\tdepends on SND_SOC_MT6878 && MFD_MTK_SPMI_PMIC
+\tselect SND_SOC_MT6369
 \thelp
 \t  Say Y or M for the sound card of phones with the MediaTek MT6878.
 \t  The codecs are named in the device tree, their drivers have

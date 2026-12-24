@@ -6,7 +6,8 @@
  * them the MT6375 SubPMIC (core, Type-C, charger, ADC, gauge), the touch controller, the
  * haptic driver, the flash LED, the USB-C audio switch and the speaker amplifier.
  * Also USB, the PMIC regulators (MT6363/MT6369) and the UFS storage.
- * Not described yet: display, GPU, modem, Wi-Fi/BT, audio. The bootloader passes the memory
+ * In the files it includes: GPU, Wi-Fi, Bluetooth, and sound with the PMIC's codec.
+ * Not described yet: display and modem. The bootloader passes the memory
  * size and the reserved memory; the console is the framebuffer the bootloader leaves on
  * (no UART on the phone's connectors).
  */

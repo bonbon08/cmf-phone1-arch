@@ -459,10 +459,6 @@
 			status = "disabled";
 		};
 
-		/*
-		 * USB 2.0 dual-role controller and its PHY. No power domain driver yet: the
-		 * SSUSB domain stays as the bootloader left it (it uses USB for fastboot).
-		 */
 		afe: audio-controller@11050000 {
 			compatible = "mediatek,mt6878-afe";
 			reg = <0 0x11050000 0 0x9000>;
@@ -485,9 +481,14 @@
 						 <&topckgen CLK_TOP_APLL2>,
 						 <&topckgen CLK_TOP_APLL2_D4>;
 			power-domains = <&spm MT6878_POWER_DOMAIN_AUDIO>;
+			mediatek,topckgen = <&topckgen>;
 			status = "disabled";
 		};
 
+		/*
+		 * USB 2.0 dual-role controller and its PHY. No power domain driver yet: the
+		 * SSUSB domain stays as the bootloader left it (it uses USB for fastboot).
+		 */
 		ssusb: usb@11201000 {
 			compatible = "mediatek,mt6878-mtu3", "mediatek,mtu3";
 			reg = <0 0x11201000 0 0x2e00>, <0 0x11203e00 0 0x100>;

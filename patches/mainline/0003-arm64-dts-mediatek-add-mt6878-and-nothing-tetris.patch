@@ -12,10 +12,10 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..0c14a5d8c
+index 000000000..b7a48597b
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,295 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
@@ -24,7 +24,8 @@ index 000000000..0c14a5d8c
 + * them the MT6375 SubPMIC (core, Type-C, charger, ADC, gauge), the touch controller, the
 + * haptic driver, the flash LED, the USB-C audio switch and the speaker amplifier.
 + * Also USB, the PMIC regulators (MT6363/MT6369) and the UFS storage.
-+ * Not described yet: display, GPU, modem, Wi-Fi/BT, audio. The bootloader passes the memory
++ * In the files it includes: GPU, Wi-Fi, Bluetooth, and sound with the PMIC's codec.
++ * Not described yet: display and modem. The bootloader passes the memory
 + * size and the reserved memory; the console is the framebuffer the bootloader leaves on
 + * (no UART on the phone's connectors).
 + */
@@ -842,10 +843,10 @@ index 000000000..8172e80de
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..10031be66
+index 000000000..df32c3b30
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,719 @@
+@@ -0,0 +1,752 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -1307,6 +1308,32 @@ index 000000000..10031be66
 +			status = "disabled";
 +		};
 +
++		afe: audio-controller@11050000 {
++			compatible = "mediatek,mt6878-afe";
++			reg = <0 0x11050000 0 0x9000>;
++			interrupts = <GIC_SPI 392 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
++				 <&topckgen CLK_TOP_AUDIO_H_SEL>,
++				 <&pericfg_ao CLK_PERAOP_AUDIO0>,
++				 <&pericfg_ao CLK_PERAOP_AUDIO1>,
++				 <&pericfg_ao CLK_PERAOP_AUDIO2>,
++				 <&topckgen CLK_TOP_AUD_2_SEL>,
++				 <&topckgen CLK_TOP_AUD_ENGEN2_SEL>;
++			clock-names = "intbus", "h", "slv", "mst", "intbus-peri",
++				      "apll2", "engen2";
++			assigned-clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
++					  <&topckgen CLK_TOP_AUDIO_H_SEL>,
++					  <&topckgen CLK_TOP_AUD_2_SEL>,
++					  <&topckgen CLK_TOP_AUD_ENGEN2_SEL>;
++			assigned-clock-parents = <&topckgen CLK_TOP_TCK_26M_MX9>,
++						 <&topckgen CLK_TOP_TCK_26M_MX9>,
++						 <&topckgen CLK_TOP_APLL2>,
++						 <&topckgen CLK_TOP_APLL2_D4>;
++			power-domains = <&spm MT6878_POWER_DOMAIN_AUDIO>;
++			mediatek,topckgen = <&topckgen>;
++			status = "disabled";
++		};
++
 +		/*
 +		 * USB 2.0 dual-role controller and its PHY. No power domain driver yet: the
 +		 * SSUSB domain stays as the bootloader left it (it uses USB for fastboot).
@@ -1561,20 +1588,27 @@ index 000000000..10031be66
 +					reg = <MT6878_POWER_DOMAIN_CONN>;
 +					#power-domain-cells = <0>;
 +				};
++
++				power-domain@1 {
++					reg = <MT6878_POWER_DOMAIN_AUDIO>;
++					clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>;
++					clock-names = "audio";
++					#power-domain-cells = <0>;
++				};
 +			};
 +		};
 +	};
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-aw88261-speaker.dtsi b/arch/arm64/boot/dts/mediatek/tetris-aw88261-speaker.dtsi
 new file mode 100644
-index 000000000..18a1a5a6c
+index 000000000..f01812a80
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/tetris-aw88261-speaker.dtsi
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,103 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * CMF Phone 1 (Tetris): speaker amplifier on I2C6, for the mainline aw88261 driver
-+ * (sound/soc/codecs/aw88261.c). No port is needed: the chip the vendor tree calls
++ * CMF Phone 1 (Tetris): the sound card, and its speaker amplifier on I2C6, for the mainline
++ * aw88261 driver (sound/soc/codecs/aw88261.c). No port is needed: the chip the vendor tree calls
 + * "awinic,aw882xx_smartpa" answers with chip id 0x2113 (AW88261_CHIP_ID).
 + *
 + * firmware-name points at the vendor's ACF file, which passes mainline's checks and has a
@@ -1582,18 +1616,96 @@ index 000000000..18a1a5a6c
 + * mainline/tests/check_aw88261_acf.py. Copy it from /vendor/firmware to /lib/firmware.
 + *
 + * The vendor node has no reset pin and no supply; its irq-gpio (GPIO 41) is not used by
-+ * the mainline driver. The DAI is linked into the sound card of the MT6878 AFE, which has
-+ * no mainline driver yet.
++ * the mainline driver. The amplifier hangs on I2S port 4 of the MT6878's audio front end;
++ * headphones, earpiece and microphones on the codec of the MT6369 PMIC (tetris-pmic.dtsi).
 + */
 +
 +&i2c6 {
-+	speaker-amp@34 {
++	speaker_amp: speaker-amp@34 {
 +		compatible = "awinic,aw88261";
 +		reg = <0x34>;
 +		#sound-dai-cells = <0>;
 +		firmware-name = "aw882xx_acf.bin";
 +		awinic,audio-channel = <0>;
 +		sound-name-prefix = "Speaker";
++	};
++};
++
++&afe {
++	pinctrl-names = "default", "sleep";
++	pinctrl-0 = <&i2s4_pins>, <&mtkaif_pins>;
++	pinctrl-1 = <&i2s4_sleep_pins>, <&mtkaif_sleep_pins>;
++	status = "okay";
++};
++
++&pio {
++	/* function 2: I2SIN4 bit clock, frame clock and data, I2SOUT4 data */
++	i2s4_pins: i2s4-pins {
++		pins {
++			pinmux = <(MTK_PIN_NO(42) | 2)>, <(MTK_PIN_NO(43) | 2)>,
++				 <(MTK_PIN_NO(45) | 2)>, <(MTK_PIN_NO(44) | 2)>;
++			input-schmitt-enable;
++			bias-disable;
++		};
++	};
++
++	i2s4_sleep_pins: i2s4-sleep-pins {
++		pins {
++			pinmux = <(MTK_PIN_NO(42) | 0)>, <(MTK_PIN_NO(43) | 0)>,
++				 <(MTK_PIN_NO(45) | 0)>, <(MTK_PIN_NO(44) | 0)>;
++			input-enable;
++			bias-pull-down;
++		};
++	};
++
++	/* function 1: clock and data to the MT6369, two data lines from it */
++	mtkaif_pins: mtkaif-pins {
++		pins {
++			pinmux = <(MTK_PIN_NO(164) | 1)>, <(MTK_PIN_NO(166) | 1)>,
++				 <(MTK_PIN_NO(170) | 1)>, <(MTK_PIN_NO(171) | 1)>;
++			input-schmitt-enable;
++			bias-disable;
++		};
++	};
++
++	mtkaif_sleep_pins: mtkaif-sleep-pins {
++		pins {
++			pinmux = <(MTK_PIN_NO(164) | 0)>, <(MTK_PIN_NO(166) | 0)>,
++				 <(MTK_PIN_NO(170) | 0)>, <(MTK_PIN_NO(171) | 0)>;
++			input-enable;
++			bias-disable;
++		};
++	};
++};
++
++/ {
++	sound {
++		compatible = "mediatek,mt6878-sound";
++		model = "CMF Phone 1";
++		mediatek,platform = <&afe>;
++		audio-routing = "Loudspeaker", "Speaker DAC Output",
++				"Headphone", "HPOUT",
++				"Earpiece", "RCVOUT",
++				"AIN0", "Microphone",
++				"AIN1", "Headset Microphone";
++
++		dai-link-0 {
++			link-name = "I2SOUT4";
++			dai-format = "i2s";
++			mediatek,clk-provider = "cpu";
++
++			codec {
++				sound-dai = <&speaker_amp>;
++			};
++		};
++
++		dai-link-1 {
++			link-name = "ADDA";
++
++			codec {
++				sound-dai = <&mt6369_codec>;
++			};
++		};
 +	};
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-ft3519-touch.dtsi b/arch/arm64/boot/dts/mediatek/tetris-ft3519-touch.dtsi
@@ -1839,16 +1951,17 @@ index 000000000..72e9a92f5
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi b/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi
 new file mode 100644
-index 000000000..aeea29294
+index 000000000..e881545eb
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,118 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * CMF Phone 1 (Tetris): the MT6363 (main) and MT6369 (second) PMICs on SPMI, slave IDs 4
-+ * and 5 as in the vendor device tree. Only the regulators our devices use are described;
++ * and 5 as in the vendor device tree, and the MT6685 clock chip (ID 9). Only the regulators our devices use are described;
 + * the others are registered without constraints and stay as the bootloader left them.
 + */
++#include <dt-bindings/clock/mediatek,mt6685-clk.h>
 +#include <dt-bindings/spmi/spmi.h>
 +
 +&spmi {
@@ -1914,6 +2027,15 @@ index 000000000..aeea29294
 +		interrupt-controller;
 +		#interrupt-cells = <3>;
 +
++		/* headphones, earpiece and microphones */
++		mt6369_codec: codec {
++			compatible = "mediatek,mt6369-codec";
++			clocks = <&mt6685 MT6685_CLK_XO_BBCK5>;
++			clock-names = "dcxo";
++			vaud28-supply = <&mt6369_vaud28>;
++			#sound-dai-cells = <0>;
++		};
++
 +		regulators {
 +			compatible = "mediatek,mt6369-regulator";
 +
@@ -1936,7 +2058,19 @@ index 000000000..aeea29294
 +				regulator-min-microvolt = <2800000>;
 +				regulator-max-microvolt = <2800000>;
 +			};
++
++			/* the codec; no limits, it keeps the calibrated 2.8 V */
++			mt6369_vaud28: vaud28 {
++				regulator-name = "vaud28";
++			};
 +		};
++	};
++
++	mt6685: clock-controller@9 {
++		compatible = "mediatek,mt6685";
++		reg = <0x9 SPMI_USID>;
++		clocks = <&clk26m>;
++		#clock-cells = <1>;
 +	};
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-rt6010-haptic.dtsi b/arch/arm64/boot/dts/mediatek/tetris-rt6010-haptic.dtsi
@@ -1964,10 +2098,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..75adae97c
+index 000000000..834b91f2e
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,107 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -2000,6 +2134,10 @@ index 000000000..75adae97c
 +CONFIG_LEDS_LM3644=m
 +CONFIG_TYPEC_MUX_FSA4480=m
 +CONFIG_SND_SOC_AW88261=m
++CONFIG_COMMON_CLK_MT6685=y
++CONFIG_SND_SOC_MT6369=m
++CONFIG_SND_SOC_MT6878=m
++CONFIG_SND_SOC_MT6878_CARD=m
 +# boot log across reboots: the bootloader passes ramoops.mem_address etc. on the command line
 +CONFIG_PSTORE=y
 +CONFIG_PSTORE_RAM=y

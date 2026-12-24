@@ -337,6 +337,17 @@ geht mit mSBC, das PipeWire selbst kodiert, nicht aber mit dem älteren CVSD. Ge
 Kopplung, Daten, Musik und Sprache mit einem PC als Gegenstelle, Betrieb neben WLAN, ein
 Firmware-Absturz und Standby (`pm_test`), nicht aber echte Kopfhörer und Eingabegeräte.
 
+Ton braucht drei Teile. Das Audio-Frontend des SoC (`mainline/sound/soc/mediatek/mt6878/`, auf
+MediaTeks gemeinsamem Code) bewegt die Samples zwischen Speicher und seinen Anschlüssen: I2S-Port 4
+mit dem Lautsprecherverstärker (Mainlines `aw88261`) und die serielle Verbindung zum PMIC MT6369.
+Dessen Codec (`mainline/sound/soc/codecs/mt6369.c`) hat die Treiberstufen für Kopfhörer und
+Hörmuschel und einen Mikrofonkanal, der entweder für das Mikrofon des Handys oder das des Headsets
+da ist. Der 26-MHz-Takt des Codecs ist ein Ausgang des Taktchips MT6685 (`clk-mt6685.c`). Der PMIC
+schickt seine Daten mit einem eigenen Takt; beim Start der Karte wird mit Testimpulsen ermittelt,
+bei welcher Phase sie abzutasten sind. Alles läuft mit 48 kHz, den Rest rechnet PipeWire um. Das
+UCM-Profil `conf.d/mt6878` bietet Lautsprecher, Kopfhörer, Hörmuschel und beide Mikrofone. Eine
+Buchsenerkennung fehlt noch, Kopfhörer wählt man also von Hand; sie sind nicht getestet,
+Lautsprecher, Hörmuschel und Mikrofon schon.
 
 Die GPU läuft mit Mainlines `panthor`: Ihre Firmware (GPUEB) schaltet Strom und
 Takt, unser Baum ergänzt den MT6878 in den zwei Treibern, die mit ihr reden. Mesa unterstützt die

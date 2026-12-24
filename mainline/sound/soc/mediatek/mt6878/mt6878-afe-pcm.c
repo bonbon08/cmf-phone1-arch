@@ -2,9 +2,12 @@
 /*
  * MediaTek MT6878 audio front end (AFE)
  *
- * Playback from memory (DL0) to the I2S port 4, where phones have their speaker amplifier.
- * The port's bit and frame clock leave the SoC on the pins of the input half (I2SIN4), so both
- * halves run for playback. Everything runs at 48 kHz, from APLL2.
+ * Playback from memory (DL0) to the I2S port 4, where phones have their speaker amplifier, and
+ * to the DACs of the PMIC (ADDA); capture from the ADCs of the PMIC to memory (UL0). Everything
+ * runs at 48 kHz.
+ *
+ * The I2S port's bit and frame clock leave the SoC on the pins of the input half (I2SIN4), so
+ * both halves run for playback, from APLL2. The PMIC runs from the 26 MHz clock.
  *
  * Based on the vendor driver, Copyright (c) 2023 MediaTek Inc.
  */
@@ -12,10 +15,10 @@
 #include <linux/arm-smccc.h>
 #include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/module.h>
 #include <linux/of.h>
-#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
@@ -37,13 +40,20 @@
 /* a memory interface and its interrupt have the same number */
 enum {
 	MT6878_MEMIF_DL0,
+	MT6878_MEMIF_VUL0,
 	MT6878_MEMIF_NUM,
 	MT6878_DAI_I2S4 = MT6878_MEMIF_NUM,
+	MT6878_DAI_ADDA,
 };
 
 enum {
 	SUPPLY_SEQ_APLL,
 	SUPPLY_SEQ_I2S,
+	SUPPLY_SEQ_ADDA = SUPPLY_SEQ_APLL,
+	SUPPLY_SEQ_ADDA_DL,
+	SUPPLY_SEQ_ADDA_PAD_TOP,
+	SUPPLY_SEQ_ADDA_MTKAIF,
+	SUPPLY_SEQ_ADDA_UL = 7,
 };
 
 /* on whenever the AFE is, and on while something needs a clock from APLL2 */
@@ -98,6 +108,34 @@ static const struct mtk_base_memif_data mt6878_memif_data[MT6878_MEMIF_NUM] = {
 		.minlen_mask = 0x3,
 		.minlen_shift = AFE_DL_MINLEN_SFT,
 	},
+	[MT6878_MEMIF_VUL0] = {
+		.name = "VUL0",
+		.id = MT6878_MEMIF_VUL0,
+		.reg_ofs_base = AFE_VUL0_BASE,
+		.reg_ofs_cur = AFE_VUL0_CUR,
+		.reg_ofs_end = AFE_VUL0_END,
+		.reg_ofs_base_msb = AFE_VUL0_BASE_MSB,
+		.reg_ofs_cur_msb = AFE_VUL0_CUR_MSB,
+		.reg_ofs_end_msb = AFE_VUL0_END_MSB,
+		.fs_reg = AFE_VUL0_CON0,
+		.fs_shift = AFE_DL_FS_SFT,
+		.fs_maskbit = AFE_DL_FS_MASK,
+		.mono_reg = AFE_VUL0_CON0,
+		.mono_shift = AFE_DL_MONO_SFT,
+		.enable_reg = AFE_VUL0_CON0,
+		.enable_shift = AFE_DL_ON_SFT,
+		.hd_reg = AFE_VUL0_CON0,
+		.hd_shift = AFE_DL_HD_SFT,
+		.hd_align_reg = AFE_VUL0_CON0,
+		.hd_align_mshift = AFE_DL_HALIGN_SFT,
+		.agent_disable_reg = -1,
+		.agent_disable_shift = -1,
+		.msb_reg = -1,
+		.msb_shift = -1,
+		.minlen_reg = AFE_VUL0_CON0,
+		.minlen_mask = 0x3,
+		.minlen_shift = AFE_DL_MINLEN_SFT,
+	},
 };
 
 #define MT6878_IRQ(n)						\
@@ -116,6 +154,7 @@ static const struct mtk_base_memif_data mt6878_memif_data[MT6878_MEMIF_NUM] = {
 
 static const struct mtk_base_irq_data mt6878_irq_data[MT6878_MEMIF_NUM] = {
 	MT6878_IRQ(MT6878_MEMIF_DL0),
+	MT6878_IRQ(MT6878_MEMIF_VUL0),
 };
 
 static int mt6878_afe_fs(struct snd_pcm_substream *substream, unsigned int rate)
@@ -180,12 +219,70 @@ static const struct snd_soc_dai_ops mt6878_i2s4_ops = {
 	.set_fmt = mt6878_i2s4_set_fmt,
 };
 
+/* 48 kHz, 8 times oversampled, -0.3 dB; the modulator's values are the vendor driver's */
+static const struct reg_sequence mt6878_adda_dl_regs[] = {
+	{ AFE_ADDA_DL_PREDIS_CON0, 0x00000000 },
+	{ AFE_ADDA_DL_PREDIS_CON1, 0x00000000 },
+	{ AFE_ADDA_DL_SRC_CON0, 0x0a0c1802 },
+	{ AFE_ADDA_DL_SRC_CON1, 0xf74ff74f },
+	{ AFE_ADDA_DL_SDM_DCCOMP_CON, 0x4000701d },
+	{ AFE_ADDA_DL_SDM_AUTO_RESET_CON, 0x00190000 },
+};
+
+/* 48 kHz with a high-pass filter at 35 Hz */
+static const struct reg_sequence mt6878_adda_ul_regs[] = {
+	{ AFE_ADDA_UL0_IIR_COEF_02_01, 0x00000000 },
+	{ AFE_ADDA_UL0_IIR_COEF_04_03, 0x00003fb8 },
+	{ AFE_ADDA_UL0_IIR_COEF_06_05, 0x3fb80000 },
+	{ AFE_ADDA_UL0_IIR_COEF_08_07, 0x3fb80000 },
+	{ AFE_ADDA_UL0_IIR_COEF_10_09, 0x0000c048 },
+	{ AFE_ADDA_UL0_SRC_CON0, 0x00060400 },
+};
+
+static int mt6878_adda_hw_params(struct snd_pcm_substream *substream,
+				 struct snd_pcm_hw_params *params, struct snd_soc_dai *dai)
+{
+	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
+	int ret;
+
+	/* writing the registers again would stop a running stream */
+	if (snd_soc_dai_stream_active(dai, substream->stream) > 1)
+		return 0;
+
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+		return regmap_multi_reg_write(afe->regmap, mt6878_adda_dl_regs,
+					      ARRAY_SIZE(mt6878_adda_dl_regs));
+
+	ret = regmap_clear_bits(afe->regmap, AFE_MTKAIF0_RX_CFG0, AFE_MTKAIF0_RX_DMIC);
+	if (ret)
+		return ret;
+
+	return regmap_multi_reg_write(afe->regmap, mt6878_adda_ul_regs,
+				      ARRAY_SIZE(mt6878_adda_ul_regs));
+}
+
+static const struct snd_soc_dai_ops mt6878_adda_ops = {
+	.hw_params = mt6878_adda_hw_params,
+};
+
 static struct snd_soc_dai_driver mt6878_afe_dais[] = {
 	{
 		.name = "DL0",
 		.id = MT6878_MEMIF_DL0,
 		.playback = {
 			.stream_name = "DL0",
+			.channels_min = 1,
+			.channels_max = 2,
+			.rates = SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE |
+				   SNDRV_PCM_FMTBIT_S32_LE,
+		},
+		.ops = &mtk_afe_fe_ops,
+	}, {
+		.name = "UL0",
+		.id = MT6878_MEMIF_VUL0,
+		.capture = {
+			.stream_name = "UL0",
 			.channels_min = 1,
 			.channels_max = 2,
 			.rates = SNDRV_PCM_RATE_48000,
@@ -204,6 +301,24 @@ static struct snd_soc_dai_driver mt6878_afe_dais[] = {
 			.formats = SNDRV_PCM_FMTBIT_S32_LE,
 		},
 		.ops = &mt6878_i2s4_ops,
+	}, {
+		.name = "ADDA",
+		.id = MT6878_DAI_ADDA,
+		.playback = {
+			.stream_name = "ADDA Playback",
+			.channels_min = 1,
+			.channels_max = 2,
+			.rates = SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S32_LE,
+		},
+		.capture = {
+			.stream_name = "ADDA Capture",
+			.channels_min = 1,
+			.channels_max = 2,
+			.rates = SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S32_LE,
+		},
+		.ops = &mt6878_adda_ops,
 	},
 };
 
@@ -237,6 +352,34 @@ static int mt6878_apll2_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol
 	}
 }
 
+/* protocol 2 with a clock of its own from the PMIC */
+static int mt6878_pad_top_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol *kcontrol,
+				int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
+
+	return regmap_write(afe->regmap, AFE_AUD_PAD_TOP_CFG0, AUD_PAD_TOP_PROTOCOL_2_P2);
+}
+
+static int mt6878_mtkaif_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol *kcontrol,
+			       int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
+
+	/* protocol 2 and the clock inverted, as in the calibration */
+	return regmap_write(afe->regmap, AFE_MTKAIF0_CFG0, 0x80010000);
+}
+
+static int mt6878_adda_stop_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol *kcontrol,
+				  int event)
+{
+	/* the last sample still has to pass before the AFE may stop */
+	usleep_range(125, 150);
+	return 0;
+}
+
 static const struct snd_kcontrol_new mt6878_i2sout4_ch1_mix[] = {
 	SOC_DAPM_SINGLE_AUTODISABLE("DL0_CH1", AFE_CONN116_1, I_DL0_CH1, 1, 0),
 };
@@ -245,16 +388,51 @@ static const struct snd_kcontrol_new mt6878_i2sout4_ch2_mix[] = {
 	SOC_DAPM_SINGLE_AUTODISABLE("DL0_CH2", AFE_CONN117_1, I_DL0_CH2, 1, 0),
 };
 
+static const struct snd_kcontrol_new mt6878_adda_dl_ch1_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("DL0_CH1", AFE_CONN014_1, I_DL0_CH1, 1, 0),
+};
+
+static const struct snd_kcontrol_new mt6878_adda_dl_ch2_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("DL0_CH2", AFE_CONN015_1, I_DL0_CH2, 1, 0),
+};
+
+static const struct snd_kcontrol_new mt6878_ul0_ch1_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH1", AFE_CONN018_0, I_ADDA_UL_CH1, 1, 0),
+};
+
+static const struct snd_kcontrol_new mt6878_ul0_ch2_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH2", AFE_CONN019_0, I_ADDA_UL_CH2, 1, 0),
+};
+
 static const struct snd_soc_dapm_widget mt6878_afe_widgets[] = {
 	SND_SOC_DAPM_MIXER("I2SOUT4_CH1", SND_SOC_NOPM, 0, 0,
 			   mt6878_i2sout4_ch1_mix, ARRAY_SIZE(mt6878_i2sout4_ch1_mix)),
 	SND_SOC_DAPM_MIXER("I2SOUT4_CH2", SND_SOC_NOPM, 0, 0,
 			   mt6878_i2sout4_ch2_mix, ARRAY_SIZE(mt6878_i2sout4_ch2_mix)),
+	SND_SOC_DAPM_MIXER("ADDA_DL_CH1", SND_SOC_NOPM, 0, 0,
+			   mt6878_adda_dl_ch1_mix, ARRAY_SIZE(mt6878_adda_dl_ch1_mix)),
+	SND_SOC_DAPM_MIXER("ADDA_DL_CH2", SND_SOC_NOPM, 0, 0,
+			   mt6878_adda_dl_ch2_mix, ARRAY_SIZE(mt6878_adda_dl_ch2_mix)),
+	SND_SOC_DAPM_MIXER("UL0_CH1", SND_SOC_NOPM, 0, 0,
+			   mt6878_ul0_ch1_mix, ARRAY_SIZE(mt6878_ul0_ch1_mix)),
+	SND_SOC_DAPM_MIXER("UL0_CH2", SND_SOC_NOPM, 0, 0,
+			   mt6878_ul0_ch2_mix, ARRAY_SIZE(mt6878_ul0_ch2_mix)),
 	SND_SOC_DAPM_SUPPLY_S("APLL2", SUPPLY_SEQ_APLL, SND_SOC_NOPM, 0, 0, mt6878_apll2_event,
 			      SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_SUPPLY_S("I2SIN4_EN", SUPPLY_SEQ_I2S, ETDM_IN4_CON0, ETDM_EN_SFT, 0, NULL, 0),
 	SND_SOC_DAPM_SUPPLY_S("I2SOUT4_EN", SUPPLY_SEQ_I2S, ETDM_OUT4_CON0, ETDM_EN_SFT, 0,
 			      NULL, 0),
+	SND_SOC_DAPM_SUPPLY_S("ADDA_EN", SUPPLY_SEQ_ADDA, AUDIO_ENGEN_CON0,
+			      AUDIO_F3P25M_EN_ON_SFT, 0, NULL, 0),
+	SND_SOC_DAPM_SUPPLY_S("ADDA_DL_EN", SUPPLY_SEQ_ADDA_DL, AFE_ADDA_DL_SRC_CON0,
+			      ADDA_SRC_ON_SFT, 0, mt6878_adda_stop_event, SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_SUPPLY_S("ADDA_PAD_TOP", SUPPLY_SEQ_ADDA_PAD_TOP, AFE_AUD_PAD_TOP_CFG0,
+			      AUD_PAD_TOP_RX_FIFO_ON_SFT, 0, mt6878_pad_top_event,
+			      SND_SOC_DAPM_PRE_PMU),
+	SND_SOC_DAPM_SUPPLY_S("ADDA_MTKAIF", SUPPLY_SEQ_ADDA_MTKAIF, SND_SOC_NOPM, 0, 0,
+			      mt6878_mtkaif_event, SND_SOC_DAPM_PRE_PMU),
+	SND_SOC_DAPM_SUPPLY_S("ADDA_UL_EN", SUPPLY_SEQ_ADDA_UL, AFE_ADDA_UL0_SRC_CON0,
+			      ADDA_SRC_ON_SFT, 0, mt6878_adda_stop_event, SND_SOC_DAPM_POST_PMD),
 };
 
 static const struct snd_soc_dapm_route mt6878_afe_routes[] = {
@@ -265,6 +443,23 @@ static const struct snd_soc_dapm_route mt6878_afe_routes[] = {
 	{ "I2SOUT4", NULL, "APLL2" },
 	{ "I2SOUT4", NULL, "I2SIN4_EN" },
 	{ "I2SOUT4", NULL, "I2SOUT4_EN" },
+
+	{ "ADDA_DL_CH1", "DL0_CH1", "DL0" },
+	{ "ADDA_DL_CH2", "DL0_CH2", "DL0" },
+	{ "ADDA Playback", NULL, "ADDA_DL_CH1" },
+	{ "ADDA Playback", NULL, "ADDA_DL_CH2" },
+	{ "ADDA Playback", NULL, "ADDA_EN" },
+	{ "ADDA Playback", NULL, "ADDA_DL_EN" },
+	{ "ADDA Playback", NULL, "ADDA_PAD_TOP" },
+
+	{ "UL0_CH1", "ADDA_UL_CH1", "ADDA Capture" },
+	{ "UL0_CH2", "ADDA_UL_CH2", "ADDA Capture" },
+	{ "UL0", NULL, "UL0_CH1" },
+	{ "UL0", NULL, "UL0_CH2" },
+	{ "ADDA Capture", NULL, "ADDA_EN" },
+	{ "ADDA Capture", NULL, "ADDA_PAD_TOP" },
+	{ "ADDA Capture", NULL, "ADDA_MTKAIF" },
+	{ "ADDA Capture", NULL, "ADDA_UL_EN" },
 };
 
 static int mt6878_afe_component_probe(struct snd_soc_component *component)
@@ -298,6 +493,8 @@ static bool mt6878_afe_volatile_reg(struct device *dev, unsigned int reg)
 	case AFE_IRQ_MCU_STATUS:
 	case AFE_DL0_CUR_MSB:
 	case AFE_DL0_CUR:
+	case AFE_VUL0_CUR_MSB:
+	case AFE_VUL0_CUR:
 		return true;
 	default:
 		return false;
@@ -306,8 +503,16 @@ static bool mt6878_afe_volatile_reg(struct device *dev, unsigned int reg)
 
 /* what DAPM and the mixer controls read while the AFE is off */
 static const struct reg_default mt6878_afe_reg_defaults[] = {
+	{ AUDIO_ENGEN_CON0, 0 },
+	{ AFE_ADDA_DL_SRC_CON0, 0 },
+	{ AFE_ADDA_UL0_SRC_CON0, 0 },
+	{ AFE_AUD_PAD_TOP_CFG0, 0 },
 	{ ETDM_IN4_CON0, 0 },
 	{ ETDM_OUT4_CON0, 0 },
+	{ AFE_CONN014_1, 0 },
+	{ AFE_CONN015_1, 0 },
+	{ AFE_CONN018_0, 0 },
+	{ AFE_CONN019_0, 0 },
 	{ AFE_CONN116_1, 0 },
 	{ AFE_CONN117_1, 0 },
 };
@@ -356,6 +561,7 @@ static irqreturn_t mt6878_afe_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+/* the pins are left to ASoC, which switches them when streams open and close, in other threads */
 static int mt6878_afe_runtime_suspend(struct device *dev)
 {
 	struct mtk_base_afe *afe = dev_get_drvdata(dev);
@@ -377,7 +583,6 @@ static int mt6878_afe_runtime_suspend(struct device *dev)
 	regcache_cache_only(afe->regmap, true);
 	regcache_mark_dirty(afe->regmap);
 
-	pinctrl_pm_select_sleep_state(dev);
 	clk_bulk_disable_unprepare(ARRAY_SIZE(priv->main_clks), priv->main_clks);
 	return 0;
 }
@@ -392,8 +597,6 @@ static int mt6878_afe_runtime_resume(struct device *dev)
 	ret = clk_bulk_prepare_enable(ARRAY_SIZE(priv->main_clks), priv->main_clks);
 	if (ret)
 		return ret;
-
-	pinctrl_pm_select_default_state(dev);
 
 	/* the firmware sets which bus domain the memory interfaces belong to */
 	arm_smccc_smc(MTK_SIP_AUDIO_CONTROL, MTK_AUDIO_SMC_OP_DOMAIN_SIDEBANDS,
@@ -421,7 +624,6 @@ static int mt6878_afe_runtime_resume(struct device *dev)
 err:
 	regcache_cache_only(afe->regmap, true);
 	regcache_mark_dirty(afe->regmap);
-	pinctrl_pm_select_sleep_state(dev);
 	clk_bulk_disable_unprepare(ARRAY_SIZE(priv->main_clks), priv->main_clks);
 	return ret;
 }
@@ -500,7 +702,6 @@ static int mt6878_afe_probe(struct platform_device *pdev)
 
 	arm_smccc_smc(MTK_SIP_AUDIO_CONTROL, MTK_AUDIO_SMC_OP_INIT, 0, 0, 0, 0, 0, 0, &res);
 
-	pinctrl_pm_select_sleep_state(dev);
 	ret = devm_pm_runtime_enable(dev);
 	if (ret)
 		return ret;

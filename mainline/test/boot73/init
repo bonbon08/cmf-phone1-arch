@@ -108,7 +108,7 @@ save_log
 
 # our ports (the MT6375 core is built in)
 for m in mt6375-adc mt6375-charger mt6375-gauge tcpci_mt6375 focaltech-ft3519 rt6010-haptic \
-         leds-lm3644 fsa4480 snd-soc-aw88261 mt6878-afe-pcm mt6878-card; do
+         leds-lm3644 fsa4480 snd-soc-aw88261 snd-soc-mt6369 mt6878-afe-pcm mt6878-card; do
     # module.param=value from the command line (busybox modprobe does not read it)
     opts=$(tr ' ' '\n' < /proc/cmdline | sed -n "s/^$(echo $m | tr - _)\.//p")
     dump "modprobe $m $opts" modprobe "$m" $opts

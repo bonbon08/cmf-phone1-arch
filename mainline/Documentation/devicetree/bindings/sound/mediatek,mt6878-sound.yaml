@@ -28,8 +28,12 @@ patternProperties:
 
     properties:
       link-name:
-        description: The port.
-        const: I2SOUT4
+        description:
+          The port, an I2S output or the connection to the codec of the PMIC
+          (ADDA).
+        enum:
+          - I2SOUT4
+          - ADDA
 
       codec:
         type: object
@@ -65,7 +69,9 @@ examples:
         compatible = "mediatek,mt6878-sound";
         model = "Phone";
         mediatek,platform = <&afe>;
-        audio-routing = "Loudspeaker", "Speaker DAC Output";
+        audio-routing = "Loudspeaker", "Speaker DAC Output",
+                        "Headphone", "HPOUT",
+                        "AIN0", "Microphone";
 
         dai-link-0 {
             link-name = "I2SOUT4";
@@ -74,6 +80,14 @@ examples:
 
             codec {
                 sound-dai = <&speaker_amp>;
+            };
+        };
+
+        dai-link-1 {
+            link-name = "ADDA";
+
+            codec {
+                sound-dai = <&mt6369_codec>;
             };
         };
     };

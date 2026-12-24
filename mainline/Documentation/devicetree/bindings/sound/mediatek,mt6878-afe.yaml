@@ -11,7 +11,7 @@ maintainers:
 
 description:
   Moves audio between memory and the audio interfaces of the MT6878, such as
-  the I2S port of a speaker amplifier.
+  the I2S port of a speaker amplifier and the connection to the PMIC's codec.
 
 properties:
   compatible:
@@ -46,6 +46,12 @@ properties:
   power-domains:
     maxItems: 1
 
+  mediatek,topckgen:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The top clock generator, which has the test of the connection to the
+      PMIC's codec.
+
 required:
   - compatible
   - reg
@@ -53,6 +59,7 @@ required:
   - clocks
   - clock-names
   - power-domains
+  - mediatek,topckgen
 
 additionalProperties: false
 
@@ -77,4 +84,5 @@ examples:
         clock-names = "intbus", "h", "slv", "mst", "intbus-peri",
                       "apll2", "engen2";
         power-domains = <&spm MT6878_POWER_DOMAIN_AUDIO>;
+        mediatek,topckgen = <&topckgen>;
     };
