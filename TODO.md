@@ -355,9 +355,20 @@ by `initramfs/init` right before the vendor module it replaces.
      full battery on the PC's hub they do so by themselves: the input dips and "power ready"
      toggles (see run 112). For the 100 s they were not allowed to wake it.
      Not tested: the power key as wake source, a sleep without the cable, hours of sleep,
-     the current while asleep. There is no cpuidle driver state yet, so the CPUs only wait in
-     WFI: expect little gain. Next: the deep states (MCUSYS off), then allow sleep in the rootfs.
-  12. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
+     the current while asleep.
+  12. ~~CPU idle states~~ **CPU off and cluster off work since 24 Dec (run 121)**: the vendor's PSCI
+     parameters in `mt6878.dtsi`, and the system timer that wakes CPUs whose own timer stops.
+     When idle the CPUs are off for about 90 % of the time, and also in s2idle. Tested: 10 sleeps, Wi-Fi
+     (ping times as before), playback and microphone.
+     Gain: small, about 18 of 390 mW, close to the noise of the measurement (system power as
+     charger input minus battery, idle with display).
+     The firmware refuses these states at first (hundreds of thousands of refusals until some 15 to 25 s
+     after the start, then almost none); cause open.
+     On the **vendor kernel the CPUs never get into any of these states** (`usage` 0, only
+     refusals, 24 Dec); cause open, maybe the same.
+     Next: the deeper states (`mcusysoff` 0x02010007, `system-vcore` 0x020100ff, `s2idle` 0x020180ff),
+     which probably need the vendor's set-up of SPM and MCUPM; then allow sleep in the rootfs.
+  13. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.
 - **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`

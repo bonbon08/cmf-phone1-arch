@@ -345,6 +345,8 @@ insert("Documentation/devicetree/bindings/mailbox/mediatek,mt8196-gpueb-mbox.yam
        "      - mediatek,mt8196-gpueb-mbox\n", "      - mediatek,mt6878-gpueb-mbox\n")
 insert("Documentation/devicetree/bindings/gpu/arm,mali-valhall-csf.yaml",
        "              - mediatek,mt8196-mali\n", "              - mediatek,mt6878-mali\n")
+insert("Documentation/devicetree/bindings/timer/mediatek,timer.yaml",
+       "              - mediatek,mt7629-timer\n", "              - mediatek,mt6878-timer\n")
 insert("Documentation/devicetree/bindings/phy/mediatek,xsphy.yaml",
        "          - mediatek,mt7988-xsphy\n", "          - mediatek,mt6878-xsphy\n")
 

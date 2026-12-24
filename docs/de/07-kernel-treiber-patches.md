@@ -353,9 +353,10 @@ Im selben MT6685 sitzt die Echtzeituhr (`mainline/drivers/rtc/rtc-mt6685.c`). De
 Start seine Zeit nach ihr, und ihr Wecker löst über den SPMI-Bus einen Interrupt aus,
 der das Handy auch weckt.
 
-Standby geht mit Mainline als „Suspend to Idle“ (`echo freeze > /sys/power/state`). Alle Geräte sind
-aus, die CPUs warten aber nur auf einen Interrupt, weil ihre tiefen Schlafzustände noch nicht
-beschrieben sind; das spart also bisher wenig. Zwei Fehler mussten vorher weg: Der USB-Controller
+Standby geht mit Mainline als „Suspend to Idle“ (`echo freeze > /sys/power/state`). Alle Geräte und
+die CPUs sind aus, noch nicht aber die gemeinsam genutzten Teile des SoC und der Speicher; das spart
+also bisher wenig. CPUs und Cluster schalten sich auch im Leerlauf über die Firmware (PSCI) ab; der
+Systemtimer weckt sie, weil ihre eigenen Timer dann stehen. Zwei Fehler mussten vorher weg: Der USB-Controller
 schläft nicht ein, solange der Treiber VBUS erzwingt, deshalb nimmt mtu3 das für diese Zeit zurück.
 Und der Kernel schaltet die Power-Domain der GPU beim Aufwachen sehr früh ein, wenn die
 Geräte-Interrupts noch gesperrt sind; die Antwort der GPU-Firmware kam nie an, deshalb bleibt der
