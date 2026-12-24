@@ -350,8 +350,18 @@ Buchsenerkennung fehlt noch, Kopfhörer wählt man also von Hand; sie sind nicht
 Lautsprecher, Hörmuschel und Mikrofon schon.
 
 Im selben MT6685 sitzt die Echtzeituhr (`mainline/drivers/rtc/rtc-mt6685.c`). Der Kernel stellt beim
-Start seine Zeit nach ihr, und ihr Wecker löst über den SPMI-Bus einen Interrupt aus. Das Handy damit
-aus einem echten Standby zu wecken, klappt noch nicht.
+Start seine Zeit nach ihr, und ihr Wecker löst über den SPMI-Bus einen Interrupt aus,
+der das Handy auch weckt.
+
+Standby geht mit Mainline als „Suspend to Idle“ (`echo freeze > /sys/power/state`). Alle Geräte sind
+aus, die CPUs warten aber nur auf einen Interrupt, weil ihre tiefen Schlafzustände noch nicht
+beschrieben sind; das spart also bisher wenig. Zwei Fehler mussten vorher weg: Der USB-Controller
+schläft nicht ein, solange der Treiber VBUS erzwingt, deshalb nimmt mtu3 das für diese Zeit zurück.
+Und der Kernel schaltet die Power-Domain der GPU beim Aufwachen sehr früh ein, wenn die
+Geräte-Interrupts noch gesperrt sind; die Antwort der GPU-Firmware kam nie an, deshalb bleibt der
+Mailbox-Interrupt jetzt an. WLAN, Ton und GPU laufen nach dem Standby weiter, Bluetooth startet neu
+und verliert seine Verbindungen. Das installierte System verbietet Standby weiterhin, weil der
+Vendor-Kernel darin hängen bleibt.
 
 Die GPU läuft mit Mainlines `panthor`: Ihre Firmware (GPUEB) schaltet Strom und
 Takt, unser Baum ergänzt den MT6878 in den zwei Treibern, die mit ihr reden. Mesa unterstützt die

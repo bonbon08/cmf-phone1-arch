@@ -336,8 +336,17 @@ earpiece and both microphones. There is no jack detection yet, so headphones are
 and they are not tested; speaker, earpiece and microphone are.
 
 The same MT6685 has the real-time clock (`mainline/drivers/rtc/rtc-mt6685.c`). The kernel takes its
-time from it at boot, and its alarm raises an interrupt over the SPMI bus. Waking the phone from a real
-sleep with it does not work yet.
+time from it at boot, and its alarm raises an interrupt over the SPMI bus, which also
+wakes the phone.
+
+Sleep works on mainline as "suspend to idle" (`echo freeze > /sys/power/state`). All devices are off,
+but the CPUs only wait for an interrupt, because the deep CPU states are not described yet; so it
+saves little so far. Two bugs had to go first. The USB controller does not go to sleep with the VBUS
+that the driver forces, so mtu3 takes it back for that time. And the kernel switches the GPU's power
+domain on very early in resume, while device interrupts are still off; the answer of the GPU's
+firmware never arrived, so the mailbox interrupt now stays on. Wi-Fi, sound and rendering go on after a
+sleep, Bluetooth restarts and loses its connections. The installed system still forbids sleep, as
+the vendor kernel hangs in it.
 
 The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
 power and clocks, our tree adds the MT6878 to the two drivers that talk to it. Mesa supports the

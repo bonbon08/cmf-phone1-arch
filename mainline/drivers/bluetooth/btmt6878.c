@@ -780,6 +780,16 @@ static void btmt6878_remove(struct platform_device *pdev)
 static int btmt6878_suspend(struct device *dev)
 {
 	struct btmt6878 *bt = dev_get_drvdata(dev);
+	struct hci_dev *hdev = bt->hdev;
+
+	/*
+	 * Going to sleep again right after a resume: let the restart from there end first, or any
+	 * other start. Without its power it would fail, and the controller stay off.
+	 */
+	flush_work(&hdev->rx_work);
+	flush_work(&hdev->error_reset);
+	hci_req_sync_lock(hdev);
+	hci_req_sync_unlock(hdev);
 
 	if (bt->opened) {
 		scoped_guard(mutex, &bt->tx_lock)

@@ -278,8 +278,7 @@ by `initramfs/init` right before the vendor module it replaces.
      and once a command, so both stay off;
      the regulatory power limits (`SET_RATE_TX_POWER` is dropped, the limits in the calibration
      data apply).
-     mtu3 refuses to suspend while the gadget is connected (-16), so the suspend tests switch it off
-     and on again; that works. In run 106 the phone was reset around a suspend test that also
+     In run 106 the phone was reset around a suspend test that also
      re-armed the hardware watchdog by hand; five suspends in a row without that (three of them
      "platform", one after a crash of the firmware) were clean, with the gauge's I2C warning gone.
      Upstream candidate: `pinctrl-mt6878` lacks `drive_set`/`drive_get`, so it refuses
@@ -335,14 +334,30 @@ by `initramfs/init` right before the vendor module it replaces.
   10. ~~Real-time clock~~ **works since 24 Dec (run 117)**: `drivers/rtc/rtc-mt6685.c`, a child of the
      MT6685 clock chip like its clock buffers (`drivers/mfd/mt6685.c`). It counts in UTC from 1968,
      like in the vendor's systems, so both see the same time.
-     Tested: the kernel sets its time from it at boot; the alarm interrupt, set and cancelled;
+     Tested: the kernel sets its time from it at boot; the alarm interrupt, set and cancelled, waking the phone;
      setting the time, over the end of a year and a leap day.
-     Next: **real sleep** (s2idle, woken by the alarm). mtu3 refused with -16 while the gadget was
-     connected: the controller does not sleep with the VBUS we force. With that taken back by hand
-     the phone went to sleep and did not come back in run 117 (cause open, the hardware watchdog
-     is stopped then). The driver now takes it back itself, not tested yet.
-     Test with `pm_test` first and a running hardware watchdog as a net.
-  11. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
+  11. ~~Sleep (s2idle)~~ **works on 7.3 since 24 Dec (runs 118-120)**, woken by the alarm. Before
+     that, suspend had only been tested with `pm_test`. Three bugs were in the way:
+     - mtu3 refused with -16 while the gadget was connected: the controller does not go to sleep
+       with the VBUS we force; the driver takes it back for the time (`mtu3_force_vbus`).
+     - genpd switches the GPU's power domain on in the noirq phase of resume, where the interrupt
+       of the GPUEB mailbox was still off: the request timed out after 0.5 s, and a clock was
+       released once too often per sleep, until `clk26m` hit zero after about nine. The mailbox
+       interrupt is now `IRQF_NO_SUSPEND` (upstream candidate, `mtk-gpueb-mailbox.c`).
+     - Bluetooth restarts after a sleep. When the next sleep came within that second, it lost its
+       power in the middle and stayed off; switched on by hand, it found no LE devices until the
+       driver was loaded again (seen once). Its suspend now waits for the restart.
+     Tested in 43 sleeps in one boot, most of 3 to 10 s, one of 100 s, some without a pause, none
+     failed: Wi-Fi is connected again after 1 to 2 s, then without a lost ping; playback, microphone
+     and rendering on the GPU go on; Bluetooth restarts and finds devices (connections are lost,
+     its core has no sleep mode yet); USB comes back.
+     Charger and Type-C controller wake the phone as well, meant for plugging and unplugging. With a
+     full battery on the PC's hub they do so by themselves: the input dips and "power ready"
+     toggles (see run 112). For the 100 s they were not allowed to wake it.
+     Not tested: the power key as wake source, a sleep without the cable, hours of sleep,
+     the current while asleep. There is no cpuidle driver state yet, so the CPUs only wait in
+     WFI: expect little gain. Next: the deep states (MCUSYS off), then allow sleep in the rootfs.
+  12. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.
 - **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`

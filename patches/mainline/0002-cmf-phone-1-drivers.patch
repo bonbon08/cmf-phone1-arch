@@ -53,10 +53,10 @@ index e6b1c1180..6863532b8 100644
  obj-$(CONFIG_BT_RTL)		+= btrtl.o
 diff --git a/drivers/bluetooth/btmt6878.c b/drivers/bluetooth/btmt6878.c
 new file mode 100644
-index 000000000..dbaf37702
+index 000000000..33ef0f033
 --- /dev/null
 +++ b/drivers/bluetooth/btmt6878.c
-@@ -0,0 +1,827 @@
+@@ -0,0 +1,837 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Bluetooth core of the MediaTek MT6878 (Dimensity 7300)
@@ -839,6 +839,16 @@ index 000000000..dbaf37702
 +static int btmt6878_suspend(struct device *dev)
 +{
 +	struct btmt6878 *bt = dev_get_drvdata(dev);
++	struct hci_dev *hdev = bt->hdev;
++
++	/*
++	 * Going to sleep again right after a resume: let the restart from there end first, or any
++	 * other start. Without its power it would fail, and the controller stay off.
++	 */
++	flush_work(&hdev->rx_work);
++	flush_work(&hdev->error_reset);
++	hci_req_sync_lock(hdev);
++	hci_req_sync_unlock(hdev);
 +
 +	if (bt->opened) {
 +		scoped_guard(mutex, &bt->tx_lock)
@@ -5252,7 +5262,7 @@ index 000000000..f212ce267
 +MODULE_DESCRIPTION("LM3644 dual flash LED driver (CMF Phone 1)");
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/mailbox/mtk-gpueb-mailbox.c b/drivers/mailbox/mtk-gpueb-mailbox.c
-index f6d2beccd..e974278bb 100644
+index f6d2beccd..77d93357c 100644
 --- a/drivers/mailbox/mtk-gpueb-mailbox.c
 +++ b/drivers/mailbox/mtk-gpueb-mailbox.c
 @@ -116,8 +116,13 @@ static irqreturn_t mtk_gpueb_mbox_thread(int irq, void *data)
@@ -5270,7 +5280,19 @@ index f6d2beccd..e974278bb 100644
  		return IRQ_HANDLED;
  	}
  
-@@ -281,6 +286,23 @@ static int mtk_gpueb_mbox_probe(struct platform_device *pdev)
+@@ -163,8 +168,10 @@ static int mtk_gpueb_mbox_startup(struct mbox_chan *chan)
+ 
+ 	writel(BIT(ch->num), ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_IRQ_CLR);
+ 
++	/* genpd switches the GPU's domain on in resume while device interrupts are still off */
+ 	ret = devm_request_threaded_irq(ch->ebm->dev, ch->ebm->irq, mtk_gpueb_mbox_isr,
+-					mtk_gpueb_mbox_thread, IRQF_SHARED | IRQF_ONESHOT,
++					mtk_gpueb_mbox_thread,
++					IRQF_SHARED | IRQF_ONESHOT | IRQF_NO_SUSPEND,
+ 					ch->full_name, ch);
+ 	if (ret) {
+ 		dev_err(ch->ebm->dev, "Failed to request IRQ: %pe\n",
+@@ -281,6 +288,23 @@ static int mtk_gpueb_mbox_probe(struct platform_device *pdev)
  	return devm_mbox_controller_register(ebm->dev, &ebm->mbox);
  }
  
@@ -5294,7 +5316,7 @@ index f6d2beccd..e974278bb 100644
  static const struct mtk_gpueb_mbox_variant mtk_gpueb_mbox_mt8196 = {
  	.num_channels = 12,
  	.channels = {
-@@ -300,6 +322,7 @@ static const struct mtk_gpueb_mbox_variant mtk_gpueb_mbox_mt8196 = {
+@@ -300,6 +324,7 @@ static const struct mtk_gpueb_mbox_variant mtk_gpueb_mbox_mt8196 = {
  };
  
  static const struct of_device_id mtk_gpueb_mbox_of_ids[] = {
