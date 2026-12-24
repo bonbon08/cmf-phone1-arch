@@ -310,6 +310,16 @@ As a hotspot the firmware sends the beacons itself; the driver hands it their co
 frames for a station it is still setting up, so the driver waits for its answer before it lets the
 association be confirmed. Tested with one client; not through NetworkManager yet.
 
+Bluetooth has a small driver of its own, `mainline/drivers/bluetooth/btmt6878.c`, because mainline's
+MediaTek drivers only know chips on USB, SDIO or a serial line. Here the core shares memory with
+the kernel: HCI packets go through two rings behind the firmware, and a register on each side works
+as a doorbell. The radio subsystem's driver switches the core on. The controller has no address of
+its own: the service `tetris-bt-addr@hci0`, started by a udev rule, reads the phone's address from
+`nvdata` (`APCFG/APRDEB/BT_Addr`) and hands it to the kernel. The bridge `tetris-bt-bridge` is not
+needed there. Tested are scans, an LE connection, use beside Wi-Fi, a firmware crash and
+suspend (`pm_test`); pairing and audio are not.
+
+
 The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
 power and clocks, our tree adds the MT6878 to the two drivers that talk to it. Mesa supports the
 Mali-G615 from 26.3 on. simpledrm copies the GPU's frames with the CPU, so `apply-to-tree.sh` adds

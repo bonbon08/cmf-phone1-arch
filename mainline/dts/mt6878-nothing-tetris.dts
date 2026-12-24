@@ -85,6 +85,15 @@
 		};
 
 		/*
+		 * The firmware of the radios with its working memory, as the bootloader reserves
+		 * and fills it (mblock-*-consys_emi_reserved)
+		 */
+		consys_mem: consys@85e00000 {
+			reg = <0 0x85e00000 0 0xd00000>;
+			no-map;
+		};
+
+		/*
 		 * The memory the Wi-Fi core may access, as the bootloader reserves and opens it
 		 * (mblock-*-wifi-reserve-memory_dma), but mapped: bounce buffers need that.
 		 */
@@ -254,6 +263,10 @@
 	vcn33-1-supply = <&mt6369_vcn33_1>;
 	vcn33-2-supply = <&mt6369_vcn33_2>;
 	status = "okay";
+};
+
+&consys_bt {
+	memory-region = <&consys_mem>;
 };
 
 &consys_wifi {

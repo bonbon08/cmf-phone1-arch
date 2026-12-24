@@ -14,6 +14,650 @@ index 782389bd5..ebd5f5a14 100644
  RICOH R5C592 MEMORYSTICK DRIVER
  M:	Maxim Levitsky <maximlevitsky@gmail.com>
  S:	Maintained
+diff --git a/drivers/bluetooth/Kconfig b/drivers/bluetooth/Kconfig
+index 4e8c24d75..a97a5a1e4 100644
+--- a/drivers/bluetooth/Kconfig
++++ b/drivers/bluetooth/Kconfig
+@@ -398,6 +398,20 @@ config BT_MTKSDIO
+ 	  Say Y here to compile support for MediaTek Bluetooth SDIO devices
+ 	  into the kernel or say M to compile it as module (btmtksdio).
+ 
++config BT_MT6878
++	tristate "MediaTek MT6878 Bluetooth driver"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on OF && HAS_IOMEM
++	depends on USB || !BT_HCIBTUSB_MTK
++	select BT_MTK
++	help
++	  Say Y or M for the Bluetooth core inside the MediaTek MT6878
++	  (Dimensity 7300). It needs the driver of the radio subsystem
++	  around it (MTK_MT6878_CONSYS). The bootloader loads its firmware.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called btmt6878.
++
+ config BT_MTKUART
+ 	tristate "MediaTek HCI UART driver"
+ 	depends on BT_HCIUART
+diff --git a/drivers/bluetooth/Makefile b/drivers/bluetooth/Makefile
+index e6b1c1180..6863532b8 100644
+--- a/drivers/bluetooth/Makefile
++++ b/drivers/bluetooth/Makefile
+@@ -20,6 +20,7 @@ obj-$(CONFIG_BT_MRVL)		+= btmrvl.o
+ obj-$(CONFIG_BT_MRVL_SDIO)	+= btmrvl_sdio.o
+ obj-$(CONFIG_BT_MTKSDIO)	+= btmtksdio.o
+ obj-$(CONFIG_BT_MTKUART)	+= btmtkuart.o
++obj-$(CONFIG_BT_MT6878)		+= btmt6878.o
+ obj-$(CONFIG_BT_QCOMSMD)	+= btqcomsmd.o
+ obj-$(CONFIG_BT_BCM)		+= btbcm.o
+ obj-$(CONFIG_BT_RTL)		+= btrtl.o
+diff --git a/drivers/bluetooth/btmt6878.c b/drivers/bluetooth/btmt6878.c
+new file mode 100644
+index 000000000..3b96b8fc4
+--- /dev/null
++++ b/drivers/bluetooth/btmt6878.c
+@@ -0,0 +1,601 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Bluetooth core of the MediaTek MT6878 (Dimensity 7300)
++ *
++ * The core is part of the radio subsystem (mt6878-consys): the parent device supplies it with
++ * power, and its reset line switches the core on and starts its boot ROM. The bootloader has
++ * already put the firmware into memory. HCI packets go through two rings behind the firmware,
++ * one for each direction, as a byte stream in the H:4 format; a doorbell register on each side
++ * tells about new data.
++ *
++ * The core is off while the HCI device is closed, and loses its setup then. It does not sleep
++ * by itself while it is on.
++ */
++
++#include <linux/bits.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/reset.h>
++#include <linux/unaligned.h>
++#include <linux/usb.h>		/* for btmtk.h */
++
++#include <net/bluetooth/bluetooth.h>
++#include <net/bluetooth/hci_core.h>
++
++#include "btmtk.h"
++
++/* doorbells */
++#define DB_TO_CORE		0x0c
++#define DB_TO_CORE_DATA		(BIT(0) | BIT(1))
++#define DB_STATUS		0x10
++#define DB_ACK			0x14
++#define DB_LOG			BIT(0)
++#define DB_CORE_RESET		BIT(1)	/* the firmware has crashed */
++#define DB_CHIP_RESET		BIT(2)
++#define DB_DATA			BIT(3)
++#define DB_ALL			GENMASK(3, 0)
++#define DB_DEAD			0xdeadfeed	/* read while the bus is off */
++
++/* the rings: header, control block of each side, then two buffers with a guard behind each */
++#define RING_OFFSET		0xba0000
++#define RING_SIZE		0x8000
++#define RING_KEY		0x55665566
++#define RING_GUARD		0xdeadbeef
++#define RING_GUARD_SIZE		32
++#define RING_HOST		0x20
++#define RING_CORE		0x40
++#define RING_TX_PUSH		0x00	/* in both control blocks */
++#define RING_RX_POP		0x04
++#define RING_CTRL_GUARD		0x1c
++#define RING_BUF_SIZE		((RING_SIZE - 0x60 - 2 * RING_GUARD_SIZE) / 2)
++#define RING_TX_BUF		0x60
++#define RING_RX_BUF		(RING_TX_BUF + RING_BUF_SIZE + RING_GUARD_SIZE)
++
++#define HCI_OP_MTK_WMT		0xfc6f
++#define WMT_TIMEOUT		msecs_to_jiffies(2000)
++#define WMT_OFF_TIMEOUT		msecs_to_jiffies(100)
++#define WMT_FROM_CORE		2
++
++struct btmt6878 {
++	struct device *dev;
++	struct hci_dev *hdev;
++	void __iomem *db;
++	void __iomem *ring;
++	struct reset_control *rst;
++	int irq;
++	unsigned long irq_on;		/* bit 0 */
++	bool opened;
++	bool dead;			/* no more access until the next open */
++
++	struct mutex tx_lock;		/* the ring towards the core */
++
++	struct completion wmt_done;
++	u8 wmt_op;			/* the answer that is awaited, or 0 */
++	u8 wmt_status;
++};
++
++static void btmt6878_irq_enable(struct btmt6878 *bt)
++{
++	if (!test_and_set_bit(0, &bt->irq_on))
++		enable_irq(bt->irq);
++}
++
++static void btmt6878_irq_disable(struct btmt6878 *bt)
++{
++	if (test_and_clear_bit(0, &bt->irq_on))
++		disable_irq(bt->irq);
++	else
++		synchronize_irq(bt->irq);
++}
++
++static void btmt6878_ring_init(struct btmt6878 *bt)
++{
++	const u32 header[] = {
++		RING_KEY, 0, RING_HOST, RING_CORE,
++		RING_TX_BUF, RING_BUF_SIZE, RING_RX_BUF, RING_BUF_SIZE,
++	};
++	int i;
++
++	memset_io(bt->ring, 0, RING_SIZE);
++	for (i = 0; i < ARRAY_SIZE(header); i++)
++		writel(header[i], bt->ring + i * 4);
++	writel(RING_GUARD, bt->ring + RING_HOST + RING_CTRL_GUARD);
++	writel(RING_GUARD, bt->ring + RING_CORE + RING_CTRL_GUARD);
++	for (i = 0; i < RING_GUARD_SIZE; i += 4) {
++		writel(RING_GUARD, bt->ring + RING_TX_BUF + RING_BUF_SIZE + i);
++		writel(RING_GUARD, bt->ring + RING_RX_BUF + RING_BUF_SIZE + i);
++	}
++}
++
++static u32 btmt6878_tx_space(struct btmt6878 *bt, u32 push)
++{
++	u32 pop = readl(bt->ring + RING_CORE + RING_RX_POP);
++
++	if (pop >= RING_BUF_SIZE)
++		return 0;
++
++	return (pop + RING_BUF_SIZE - push - 1) % RING_BUF_SIZE;
++}
++
++static int btmt6878_tx(struct btmt6878 *bt, const u8 *data, u32 len)
++{
++	u32 push, first, space;
++	int ret;
++
++	guard(mutex)(&bt->tx_lock);
++
++	if (READ_ONCE(bt->dead))
++		return -ENODEV;
++
++	push = readl(bt->ring + RING_HOST + RING_TX_PUSH);
++	ret = read_poll_timeout(btmt6878_tx_space, space, space >= len, 100, 100000, false,
++				bt, push);
++	if (ret)
++		return ret;
++
++	first = min(len, RING_BUF_SIZE - push);
++	memcpy_toio(bt->ring + RING_TX_BUF + push, data, first);
++	memcpy_toio(bt->ring + RING_TX_BUF, data + first, len - first);
++	/* the data has to arrive before the pointer, and that before the doorbell */
++	writel((push + len) % RING_BUF_SIZE, bt->ring + RING_HOST + RING_TX_PUSH);
++	writel(DB_TO_CORE_DATA, bt->db + DB_TO_CORE);
++
++	return 0;
++}
++
++static void btmt6878_rx_copy(struct btmt6878 *bt, u32 pop, void *data, u32 len)
++{
++	u32 first = min(len, RING_BUF_SIZE - pop);
++
++	memcpy_fromio(data, bt->ring + RING_RX_BUF + pop, first);
++	memcpy_fromio(data + first, bt->ring + RING_RX_BUF, len - first);
++}
++
++/* length of the packet with its type byte, 0 if there is too little of it to know */
++static int btmt6878_packet_len(const u8 *h, u32 avail)
++{
++	switch (h[0]) {
++	case HCI_EVENT_PKT:
++		return avail < 1 + HCI_EVENT_HDR_SIZE ? 0 : 1 + HCI_EVENT_HDR_SIZE + h[2];
++	case HCI_SCODATA_PKT:
++		return avail < 1 + HCI_SCO_HDR_SIZE ? 0 : 1 + HCI_SCO_HDR_SIZE + h[3];
++	case HCI_ACLDATA_PKT:
++		if (avail < 1 + HCI_ACL_HDR_SIZE)
++			return 0;
++		return 1 + HCI_ACL_HDR_SIZE + get_unaligned_le16(h + 3);
++	case HCI_ISODATA_PKT:
++		if (avail < 1 + HCI_ISO_HDR_SIZE)
++			return 0;
++		return 1 + HCI_ISO_HDR_SIZE + hci_iso_data_len(get_unaligned_le16(h + 3));
++	default:
++		return -EILSEQ;
++	}
++}
++
++/*
++ * The core claims to support two things, but refuses the commands for them: synchronization
++ * trains, whose parameters the setup wants to read and would fail (page 2 of the features), and
++ * the newer commands that read the codecs and their abilities. Hide both.
++ */
++static void btmt6878_fix_features(struct sk_buff *skb)
++{
++	const struct hci_ev_cmd_complete *ev = (void *)(skb->data + HCI_EVENT_HDR_SIZE);
++	u8 *rp = skb->data + HCI_EVENT_HDR_SIZE + sizeof(*ev);
++	int len = skb->len - HCI_EVENT_HDR_SIZE - (int)sizeof(*ev);
++
++	if (len < 1 || skb->data[0] != HCI_EV_CMD_COMPLETE || rp[0])
++		return;
++
++	switch (le16_to_cpu(ev->opcode)) {
++	case HCI_OP_READ_LOCAL_EXT_FEATURES: {
++		struct hci_rp_read_local_ext_features *f = (void *)rp;
++
++		if (len >= sizeof(*f) && f->page == 2)
++			f->features[0] &= ~LMP_SYNC_TRAIN;
++		break;
++	}
++	case HCI_OP_READ_LOCAL_COMMANDS: {
++		struct hci_rp_read_local_commands *c = (void *)rp;
++
++		if (len >= sizeof(*c))
++			c->commands[45] &= ~(BIT(2) | BIT(3));
++		break;
++	}
++	}
++}
++
++static void btmt6878_recv_event(struct btmt6878 *bt, struct sk_buff *skb)
++{
++	const struct btmtk_hci_wmt_evt *wmt = (void *)skb->data;
++	u8 op = READ_ONCE(bt->wmt_op);
++
++	/* the last header byte is already the first one of the answer */
++	if (op && skb->len >= sizeof(*wmt) && wmt->hhdr.evt == HCI_EV_WMT &&
++	    wmt->whdr.dir == WMT_FROM_CORE && wmt->whdr.op == op) {
++		WRITE_ONCE(bt->wmt_op, 0);
++		bt->wmt_status = wmt->whdr.flag;
++		complete(&bt->wmt_done);
++		kfree_skb(skb);
++		return;
++	}
++
++	btmt6878_fix_features(skb);
++	hci_recv_frame(bt->hdev, skb);
++}
++
++/* stop the use of a core that does not work any more, and start it anew */
++static void btmt6878_fail(struct btmt6878 *bt)
++{
++	if (bt->dead)
++		return;
++
++	WRITE_ONCE(bt->dead, true);
++	hci_reset_dev(bt->hdev);
++}
++
++static void btmt6878_rx(struct btmt6878 *bt)
++{
++	u32 pop = readl(bt->ring + RING_HOST + RING_RX_POP);
++
++	for (;;) {
++		u32 push = readl(bt->ring + RING_CORE + RING_TX_PUSH), avail;
++		struct sk_buff *skb;
++		u8 h[5] = {};
++		int len;
++
++		if (push >= RING_BUF_SIZE) {
++			bt_dev_err(bt->hdev, "broken ring: %#x", push);
++			btmt6878_fail(bt);
++			return;
++		}
++		avail = (push + RING_BUF_SIZE - pop) % RING_BUF_SIZE;
++		if (!avail)
++			return;
++
++		btmt6878_rx_copy(bt, pop, h, min_t(u32, avail, sizeof(h)));
++		len = btmt6878_packet_len(h, avail);
++		if (len < 0 || len >= RING_BUF_SIZE) {
++			bt_dev_err(bt->hdev, "unknown packet %*ph", (int)sizeof(h), h);
++			bt->hdev->stat.err_rx++;
++			btmt6878_fail(bt);
++			return;
++		}
++		/* the doorbell rings again for the rest */
++		if (!len || avail < len)
++			return;
++
++		skb = bt_skb_alloc(len - 1, GFP_KERNEL);
++		if (skb) {
++			hci_skb_pkt_type(skb) = h[0];
++			btmt6878_rx_copy(bt, (pop + 1) % RING_BUF_SIZE,
++					 skb_put(skb, len - 1), len - 1);
++		} else {
++			bt->hdev->stat.err_rx++;
++		}
++		pop = (pop + len) % RING_BUF_SIZE;
++		writel(pop, bt->ring + RING_HOST + RING_RX_POP);
++		if (!skb)
++			continue;
++
++		bt->hdev->stat.byte_rx += len;
++		if (h[0] == HCI_EVENT_PKT)
++			btmt6878_recv_event(bt, skb);
++		else
++			hci_recv_frame(bt->hdev, skb);
++	}
++}
++
++static irqreturn_t btmt6878_irq(int irq, void *data)
++{
++	struct btmt6878 *bt = data;
++	u32 status = readl(bt->db + DB_STATUS);
++
++	if (status == DB_DEAD) {
++		bt_dev_err(bt->hdev, "no access to the core");
++		if (test_and_clear_bit(0, &bt->irq_on))
++			disable_irq_nosync(irq);
++		btmt6878_fail(bt);
++		return IRQ_HANDLED;
++	}
++
++	status &= DB_ALL;
++	if (!status)
++		return IRQ_NONE;
++	writel(status, bt->db + DB_ACK);
++
++	if (bt->dead)
++		return IRQ_HANDLED;
++
++	if (status & (DB_CORE_RESET | DB_CHIP_RESET)) {
++		bt_dev_err(bt->hdev, "the firmware has crashed (%#x)", status);
++		btmt6878_fail(bt);
++		return IRQ_HANDLED;
++	}
++	if (status & DB_DATA)
++		btmt6878_rx(bt);
++
++	return IRQ_HANDLED;
++}
++
++static int btmt6878_send(struct hci_dev *hdev, struct sk_buff *skb)
++{
++	struct btmt6878 *bt = hci_get_drvdata(hdev);
++	u8 type = hci_skb_pkt_type(skb);
++	int ret;
++
++	ret = skb_cow_head(skb, 1);
++	if (ret)
++		return ret;
++	*(u8 *)skb_push(skb, 1) = type;
++
++	ret = btmt6878_tx(bt, skb->data, skb->len);
++	if (ret) {
++		hdev->stat.err_tx++;
++		skb_pull(skb, 1);
++		return ret;		/* the caller frees the packet */
++	}
++
++	hdev->stat.byte_tx += skb->len;
++	switch (type) {
++	case HCI_COMMAND_PKT:
++		hdev->stat.cmd_tx++;
++		break;
++	case HCI_ACLDATA_PKT:
++		hdev->stat.acl_tx++;
++		break;
++	case HCI_SCODATA_PKT:
++		hdev->stat.sco_tx++;
++		break;
++	}
++	kfree_skb(skb);
++
++	return 0;
++}
++
++/* MediaTek's own commands are answered with an event of their own, not with the usual ones */
++static int btmt6878_wmt(struct hci_dev *hdev, const void *cmd, u32 len, unsigned long timeout)
++{
++	struct btmt6878 *bt = hci_get_drvdata(hdev);
++	const struct btmtk_wmt_hdr *hdr = cmd;
++	int ret;
++
++	reinit_completion(&bt->wmt_done);
++	WRITE_ONCE(bt->wmt_op, hdr->op);
++	ret = __hci_cmd_send(hdev, HCI_OP_MTK_WMT, len, cmd);
++	if (!ret && !wait_for_completion_timeout(&bt->wmt_done, timeout))
++		ret = -ETIMEDOUT;
++	WRITE_ONCE(bt->wmt_op, 0);
++
++	return ret;
++}
++
++static int btmt6878_setup(struct hci_dev *hdev)
++{
++	struct btmt6878 *bt = hci_get_drvdata(hdev);
++	/* the settings for this SoC with the radio chip MT6631 from the vendor's configuration */
++	static const u8 antenna[] = { 1, 0x55, 4, 0, 0, 0x84, 1, 3 };
++	static const u8 tx_power[] = { 1, 0x02, 4, 0, 0x10, 3, 0xc0, 0x0e };
++	static const u8 func_on[] = { 1, BTMTK_WMT_FUNC_CTRL, 2, 0, 0, 1 };
++	int ret;
++
++	ret = btmt6878_wmt(hdev, antenna, sizeof(antenna), WMT_TIMEOUT);
++	ret = ret ?: btmt6878_wmt(hdev, tx_power, sizeof(tx_power), WMT_TIMEOUT);
++	/* this calibrates the radio as well */
++	ret = ret ?: btmt6878_wmt(hdev, func_on, sizeof(func_on), WMT_TIMEOUT);
++	if (ret) {
++		bt_dev_err(hdev, "setup command failed: %pe", ERR_PTR(ret));
++		return ret;
++	}
++	if (bt->wmt_status) {
++		bt_dev_err(hdev, "the core does not start: %#x", bt->wmt_status);
++		return -EIO;
++	}
++
++	return 0;
++}
++
++static int btmt6878_shutdown(struct hci_dev *hdev)
++{
++	struct btmt6878 *bt = hci_get_drvdata(hdev);
++	static const u8 func_off[] = { 1, BTMTK_WMT_FUNC_CTRL, 2, 0, 0, 0 };
++
++	/* the core is often off before its answer is out; its power goes off next anyway */
++	if (!bt->dead)
++		btmt6878_wmt(hdev, func_off, sizeof(func_off), WMT_OFF_TIMEOUT);
++
++	return 0;
++}
++
++static int btmt6878_open(struct hci_dev *hdev)
++{
++	struct btmt6878 *bt = hci_get_drvdata(hdev);
++	int ret;
++
++	/* this switches the parent on */
++	ret = pm_runtime_resume_and_get(bt->dev);
++	if (ret)
++		return ret;
++
++	btmt6878_ring_init(bt);
++	ret = reset_control_deassert(bt->rst);
++	if (ret) {
++		pm_runtime_put_sync(bt->dev);
++		return ret;
++	}
++	WRITE_ONCE(bt->dead, false);
++	bt->opened = true;
++	btmt6878_irq_enable(bt);
++
++	return 0;
++}
++
++static int btmt6878_close(struct hci_dev *hdev)
++{
++	struct btmt6878 *bt = hci_get_drvdata(hdev);
++
++	if (!bt->opened)
++		return 0;
++
++	scoped_guard(mutex, &bt->tx_lock)
++		WRITE_ONCE(bt->dead, true);
++	btmt6878_irq_disable(bt);
++	bt->opened = false;
++	reset_control_assert(bt->rst);
++	pm_runtime_put_sync(bt->dev);
++
++	return 0;
++}
++
++static int btmt6878_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct reserved_mem *mem;
++	struct device_node *np;
++	struct hci_dev *hdev;
++	struct btmt6878 *bt;
++	struct resource *res;
++	int ret;
++
++	bt = devm_kzalloc(dev, sizeof(*bt), GFP_KERNEL);
++	if (!bt)
++		return -ENOMEM;
++	bt->dev = dev;
++	bt->dead = true;
++	mutex_init(&bt->tx_lock);
++	init_completion(&bt->wmt_done);
++	platform_set_drvdata(pdev, bt);
++
++	bt->irq = platform_get_irq(pdev, 0);
++	if (bt->irq < 0)
++		return bt->irq;
++
++	/* the parent uses the registers around them, so they are not requested here */
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res)
++		return -EINVAL;
++	bt->db = devm_ioremap(dev, res->start, resource_size(res));
++	if (!bt->db)
++		return -ENOMEM;
++
++	np = of_parse_phandle(dev->of_node, "memory-region", 0);
++	mem = np ? of_reserved_mem_lookup(np) : NULL;
++	of_node_put(np);
++	if (!mem || mem->size < RING_OFFSET + RING_SIZE)
++		return dev_err_probe(dev, -EINVAL, "no firmware memory\n");
++	bt->ring = devm_ioremap(dev, mem->base + RING_OFFSET, RING_SIZE);
++	if (!bt->ring)
++		return -ENOMEM;
++
++	bt->rst = devm_reset_control_get_exclusive(dev, NULL);
++	if (IS_ERR(bt->rst))
++		return dev_err_probe(dev, PTR_ERR(bt->rst), "no reset line\n");
++
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++
++	hdev = hci_alloc_dev();
++	if (!hdev)
++		return -ENOMEM;
++	bt->hdev = hdev;
++	hdev->bus = HCI_IPC;
++	hci_set_drvdata(hdev, bt);
++	SET_HCIDEV_DEV(hdev, dev);
++	hdev->manufacturer = 70;
++	hdev->open = btmt6878_open;
++	hdev->close = btmt6878_close;
++	hdev->setup = btmt6878_setup;
++	hdev->shutdown = btmt6878_shutdown;
++	hdev->send = btmt6878_send;
++	hdev->set_bdaddr = btmtk_set_bdaddr;
++	hci_set_quirk(hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
++	/* the core is off during the system's sleep, see below */
++	hci_set_quirk(hdev, HCI_QUIRK_NO_SUSPEND_NOTIFIER);
++	/* the core has no address of its own; it comes from the device tree or from user space */
++	if (device_property_present(dev, "local-bd-address"))
++		hci_set_quirk(hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
++	else
++		hci_set_quirk(hdev, HCI_QUIRK_INVALID_BDADDR);
++
++	ret = devm_request_threaded_irq(dev, bt->irq, NULL, btmt6878_irq,
++					IRQF_ONESHOT | IRQF_NO_AUTOEN, dev_name(dev), bt);
++	if (ret)
++		goto err_free;
++
++	ret = hci_register_dev(hdev);
++	if (ret < 0)
++		goto err_irq;
++
++	return 0;
++
++err_irq:
++	devm_free_irq(dev, bt->irq, bt);
++err_free:
++	hci_free_dev(hdev);
++	return ret;
++}
++
++static void btmt6878_remove(struct platform_device *pdev)
++{
++	struct btmt6878 *bt = platform_get_drvdata(pdev);
++
++	hci_unregister_dev(bt->hdev);
++	devm_free_irq(&pdev->dev, bt->irq, bt);
++	hci_free_dev(bt->hdev);
++}
++
++/* the subsystem loses its power during the sleep; the core starts anew afterwards */
++static int btmt6878_suspend(struct device *dev)
++{
++	struct btmt6878 *bt = dev_get_drvdata(dev);
++
++	if (bt->opened) {
++		scoped_guard(mutex, &bt->tx_lock)
++			WRITE_ONCE(bt->dead, true);
++		btmt6878_irq_disable(bt);
++		reset_control_assert(bt->rst);
++	}
++
++	return pm_runtime_force_suspend(dev);
++}
++
++static int btmt6878_resume(struct device *dev)
++{
++	struct btmt6878 *bt = dev_get_drvdata(dev);
++	int ret;
++
++	ret = pm_runtime_force_resume(dev);
++	if (bt->opened)
++		hci_reset_dev(bt->hdev);
++
++	return ret;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(btmt6878_pm_ops, btmt6878_suspend, btmt6878_resume);
++
++static const struct of_device_id btmt6878_of_match[] = {
++	{ .compatible = "mediatek,mt6878-bluetooth" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, btmt6878_of_match);
++
++static struct platform_driver btmt6878_driver = {
++	.probe = btmt6878_probe,
++	.remove = btmt6878_remove,
++	.driver = {
++		.name = "btmt6878",
++		.of_match_table = btmt6878_of_match,
++		.pm = pm_sleep_ptr(&btmt6878_pm_ops),
++	},
++};
++module_platform_driver(btmt6878_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6878 Bluetooth driver");
++MODULE_LICENSE("GPL");
 diff --git a/drivers/clk/mediatek/Kconfig b/drivers/clk/mediatek/Kconfig
 index b059d4457..e1296315e 100644
 --- a/drivers/clk/mediatek/Kconfig
@@ -9893,10 +10537,10 @@ index 0665573e3..d965a346e 100644
  obj-$(CONFIG_MTK_PMIC_WRAP) += mtk-pmic-wrap.o
 diff --git a/drivers/soc/mediatek/mt6878-consys.c b/drivers/soc/mediatek/mt6878-consys.c
 new file mode 100644
-index 000000000..691641348
+index 000000000..0ceac0266
 --- /dev/null
 +++ b/drivers/soc/mediatek/mt6878-consys.c
-@@ -0,0 +1,650 @@
+@@ -0,0 +1,859 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6878 radio subsystem (CONNSYS)
@@ -9936,6 +10580,8 @@ index 000000000..691641348
 +#define CFG_IP_VERSION		0x11000
 +#define CFG_EFUSE		0x11020
 +#define RFSPI_STA		0x42000
++#define RFSPI_BT_ADDR		0x42020
++#define RFSPI_BT_WDAT		0x42024
 +#define RFSPI_TOP_ADDR		0x42050
 +#define RFSPI_TOP_WDAT		0x42054
 +#define RFSPI_TOP_RDAT		0x42058
@@ -9945,6 +10591,8 @@ index 000000000..691641348
 +#define IP_VERSION_MT6878	0x02050401
 +#define IP_VERSION_WF		0x02040300
 +#define ADIE_CHIP_ID		0x24
++#define ADIE_BT_CLK		0xa08
++#define ADIE_BT_RCAL		0x064	/* among the registers of the Bluetooth part */
 +#define ADIE_EFUSE_CTL		0x100
 +#define ADIE_EFUSE_DATA(n)	(0x11c + (n) * 4)
 +#define SEMA_RFSPI		12
@@ -9973,6 +10621,39 @@ index 000000000..691641348
 +#define WF_DEBUG_CTRL_AO	0x810f0000
 +#define WF_ROM_DONE		0x1d1e
 +
++#define RGU_BT_PWR		0x00020
++#define RGU_BT_PWR_KEY		0x42540000
++#define RGU_BT_CPU_RST_B	0x00124
++#define RGU_BT_SEMA_RST_B	0x0015c
++#define RGU_BT_OFF_PWR_ACK	0x00424
++#define CFG_BT_PWRCTL		0x01208	/* bit 0: function enable */
++#define CONN2BT_SLP_CTL		0x01450	/* bus protection, bit 0: TX, bit 4: RX */
++#define CONN2BT_SLP_STATUS	0x01454	/* bit 23: TX, bit 22: RX */
++#define BT2CONN_SLP_CTL		0x01460
++#define BT2CONN_SLP_STATUS	0x01464
++#define CFG_BT_HOST_CSR_CLR	0x01600
++#define WT_SLP_TOP_CK_2		0x03128
++#define CFG_BT_EMI_CTL		0x11118
++#define BT_SW_IRQ_ACK		0x3f014
++#define HOST_BT_LPCTL		0x60030	/* 1: core may sleep, 2: must not, bit 2: its state */
++#define HOST_BT_IRQ_STAT	0x60034
++#define HOST_BT_IRQ_STAT2	0x6003c
++#define HOST_WAKEUP_BT		0x601a8
++#define HOST_BT_MON_OUT		0x60c00
++#define HOST_BT_MON_SEL		0x60c04
++#define SEMA_M1_OWN_REL(n)	(0x71200 + (n) * 4)
++
++/* offsets in the Bluetooth core */
++#define BT_MCCR			0x00100
++#define BT_MCCR_SET		0x00104
++#define BT_SW_DBG_CTL		0x0016c
++#define BT_IP_VERSION		0x12000
++#define BT_CKGEN0		0x12100
++#define BT_DLY_CHAIN_CTL	0x20284
++
++#define IP_VERSION_BT		0x02090000
++#define BT_ROM_DONE		0x1d1e
++
 +#define MTK_SIP_CONSYS		MTK_SIP_SMC_CMD(0x534)
 +#define SIP_CONSYS_EMI_REMAP	70
 +
@@ -9983,12 +10664,14 @@ index 000000000..691641348
 +struct consys {
 +	struct device *dev;
 +	void __iomem *base;
++	void __iomem *bt;
 +	struct regmap *topckgen;
 +	struct regulator_bulk_data supplies[3];
 +	struct reset_controller_dev rcdev;
 +	struct notifier_block pd_nb;
 +	bool set_up;		/* the digital part, until its power domain goes off */
 +	bool wifi_on;
++	bool bt_on;
 +};
 +
 +static const char * const consys_supplies[] = { "vrfio18", "vcn33-1", "vcn33-2" };
@@ -10033,6 +10716,21 @@ index 000000000..691641348
 +	writel(val, c->base + RFSPI_TOP_WDAT);
 +	udelay(1);
 +	return readl_poll_timeout(c->base + RFSPI_STA, v, !(v & BIT(5)), 50, 5000);
++}
++
++/* the Bluetooth part of the radio chip has its own window */
++static int consys_adie_write_bt(struct consys *c, u32 addr, u32 val)
++{
++	u32 v;
++	int ret;
++
++	ret = readl_poll_timeout(c->base + RFSPI_STA, v, !(v & BIT(2)), 50, 5000);
++	if (ret)
++		return ret;
++	writel(0x4000 | addr, c->base + RFSPI_BT_ADDR);
++	writel(val, c->base + RFSPI_BT_WDAT);
++	udelay(1);
++	return readl_poll_timeout(c->base + RFSPI_STA, v, !(v & BIT(2)), 50, 5000);
 +}
 +
 +struct consys_reg {
@@ -10205,7 +10903,7 @@ index 000000000..691641348
 +static int consys_adie_setup(struct consys *c, u32 id)
 +{
 +	static const u8 sw_cr[8] = { 0x04, 0x08, 0x0c, 0x10, 0x48, 0x4c, 0x50, 0x54 };
-+	u32 v = 0;
++	u32 v = 0, efuse[8] = {}, rcal;
 +	int i, ret;
 +
 +	writel(id, c->base + SW_CR_ADIE_ID);
@@ -10213,11 +10911,9 @@ index 000000000..691641348
 +	udelay(20);
 +	ret = ret ?: consys_adie_read(c, ADIE_EFUSE_CTL, &v);
 +	for (i = 0; !ret && (v & 1) && i < 8; i++) {
-+		u32 e = 0;
-+
-+		ret = consys_adie_read(c, ADIE_EFUSE_DATA(i), &e);
++		ret = consys_adie_read(c, ADIE_EFUSE_DATA(i), &efuse[i]);
 +		if (!ret)
-+			writel(e, c->base + SW_CR_ADIE_ID + sw_cr[i]);
++			writel(efuse[i], c->base + SW_CR_ADIE_ID + sw_cr[i]);
 +	}
 +
 +	ret = ret ?: consys_adie_write(c, 0xa04, 0xffffffff);	/* Wi-Fi clock on */
@@ -10231,6 +10927,14 @@ index 000000000..691641348
 +	ret = ret ?: consys_adie_write(c, 0x0c8, 0x64d34700);
 +	ret = ret ?: consys_adie_write(c, 0xa10, 0);
 +	writel(0x50b05a10, c->base + 0x40018);
++
++	/* resistor calibration of the Bluetooth part, if there is a valid one */
++	rcal = 0xa8;
++	if ((efuse[0] & BIT(31)) && !(efuse[2] & BIT(31)))
++		rcal = 0xa0 | ((efuse[0] >> 27) & 0xf);
++	ret = ret ?: consys_adie_write(c, ADIE_BT_CLK, 0xffffffff);
++	ret = ret ?: consys_adie_write_bt(c, ADIE_BT_RCAL, rcal);
++	ret = ret ?: consys_adie_write(c, ADIE_BT_CLK, 0);
 +
 +	return ret;
 +}
@@ -10416,6 +11120,147 @@ index 000000000..691641348
 +	return ret;
 +}
 +
++static int consys_bt_protect(struct consys *c, bool on)
++{
++	static const struct { u32 ctl, status, en, ack; } step[] = {
++		{ CONN2BT_SLP_CTL, CONN2BT_SLP_STATUS, BIT(4), BIT(22) },
++		{ CONN2BT_SLP_CTL, CONN2BT_SLP_STATUS, BIT(0), BIT(23) },
++		{ BT2CONN_SLP_CTL, BT2CONN_SLP_STATUS, BIT(4), BIT(22) },
++		{ BT2CONN_SLP_CTL, BT2CONN_SLP_STATUS, BIT(0), BIT(23) },
++	};
++	int i, err, ret = 0;
++
++	for (i = 0; i < ARRAY_SIZE(step); i++) {
++		/* on in the reverse order of off */
++		int n = on ? ARRAY_SIZE(step) - 1 - i : i;
++		u32 v = readl(c->base + step[n].ctl) & ~step[n].en;
++
++		writel(on ? v | step[n].en : v, c->base + step[n].ctl);
++		err = consys_wait(c, step[n].status, !!(v & step[n].ack) == on, 50000,
++				  "Bluetooth bus protection");
++		ret = ret ?: err;
++		if (ret && !on)
++			break;
++	}
++
++	return ret;
++}
++
++static void consys_bt_stop(struct consys *c)
++{
++	static const struct consys_reg off[] = {
++		CLR(CFG_BT_PWRCTL, BIT(0)),
++		{ RGU_BT_PWR, 0xffff0080, RGU_BT_PWR_KEY },
++		CLR(RGU_BT_CPU_RST_B, BIT(0)),
++	};
++	/* what the core may have left requested */
++	static const struct consys_reg release[] = {
++		CLR(RGU_BT_SEMA_RST_B, BIT(0)),
++		SET(RGU_BT_SEMA_RST_B, BIT(0)),
++		SET(CFG_BT_EMI_CTL, BIT(0)),
++		CLR(CFG_BT_EMI_CTL, BIT(0)),
++		SET(CFG_BT_EMI_CTL, BIT(1)),
++		CLR(CFG_BT_EMI_CTL, BIT(1)),
++		CLR(CFG_BT_EMI_CTL, BIT(2)),
++		CLR(CFG_BT_EMI_CTL, BIT(3)),
++		SET(CFG_BT_EMI_CTL, BIT(5)),
++		CLR(CFG_BT_EMI_CTL, BIT(5)),
++		CLR(WT_SLP_TOP_CK_2, BIT(0)),
++	};
++	int i;
++
++	if (!c->bt_on)
++		return;
++
++	consys_bt_protect(c, true);
++	WRITE_TABLE(c, off);
++	fsleep(1000);
++	writel(0xf, c->base + BT_SW_IRQ_ACK);
++	for (i = 0; i <= 24; i++)
++		writel(1, c->base + SEMA_M1_OWN_REL(i));
++	WRITE_TABLE(c, release);
++	consys_wait(c, WT_SLP_TOP_CK_2, !(v & BIT(1)), 50000, "Bluetooth radio clock off");
++	writel(readl(c->base + HOST_WAKEUP_BT) & ~BIT(0), c->base + HOST_WAKEUP_BT);
++	c->bt_on = false;
++}
++
++/* switch the Bluetooth core on, start its boot ROM and keep it from sleeping */
++static int consys_bt_start(struct consys *c)
++{
++	static const struct consys_reg power[] = {
++		CLR(RGU_BT_CPU_RST_B, BIT(0)),
++		{ RGU_BT_PWR, 0xffff0080, RGU_BT_PWR_KEY | BIT(7) },
++	};
++	static const struct consys_reg run[] = {
++		{ HOST_BT_IRQ_STAT, ~0U, 1 },
++		{ HOST_BT_IRQ_STAT2, ~0U, 1 },
++		SET(RGU_BT_CPU_RST_B, BIT(0)),
++		{ HOST_BT_MON_SEL, 0x3fffff, 0 },
++	};
++	static const struct consys_reg own[] = {
++		{ BT_SW_IRQ_ACK, ~0U, 3 },
++		{ CFG_BT_HOST_CSR_CLR, ~0U, 0x3ff },
++		{ HOST_BT_LPCTL, ~0U, 2 },
++	};
++	u32 v;
++	int ret;
++
++	writel(readl(c->base + HOST_WAKEUP_BT) | BIT(0), c->base + HOST_WAKEUP_BT);
++	fsleep(1000);
++
++	c->bt_on = true;
++	WRITE_TABLE(c, power);
++	ret = consys_wait(c, HOST_PWR_STATES, (v & GENMASK(19, 18)) == BIT(18), 50000,
++			  "Bluetooth core power");
++	if (ret)
++		goto err;
++	writel(readl(c->base + CFG_BT_PWRCTL) | BIT(0), c->base + CFG_BT_PWRCTL);
++	ret = consys_wait(c, RGU_BT_OFF_PWR_ACK, (v & BIT(24)) && (v & BIT(0)), 50000,
++			  "Bluetooth core memory power");
++	/* no access to the core before this point, it would hang the bus */
++	ret = ret ?: consys_bt_protect(c, false);
++	if (ret)
++		goto err;
++	fsleep(400);
++
++	v = readl(c->bt + BT_IP_VERSION);
++	if (v != IP_VERSION_BT) {
++		dev_err(c->dev, "unknown Bluetooth core version %#010x\n", v);
++		ret = -ENODEV;
++		goto err;
++	}
++	writel(readl(c->bt + BT_MCCR) & ~BIT(31), c->bt + BT_MCCR);
++	writel(BIT(8) | BIT(5) | BIT(4), c->bt + BT_MCCR_SET);
++	v = readl(c->bt + BT_DLY_CHAIN_CTL) & ~GENMASK(19, 16);
++	writel(v | BIT(19), c->bt + BT_DLY_CHAIN_CTL);
++	writel(readl(c->bt + BT_CKGEN0) | BIT(2), c->bt + BT_CKGEN0);
++
++	v = readl(c->base + HOST_BT_MON_SEL) & GENMASK(31, 22);
++	writel(v | 0x300001, c->base + HOST_BT_MON_SEL);
++	ret = consys_wait(c, HOST_BT_MON_OUT, v & BIT(15), 50000, "Bluetooth core ready");
++	if (ret)
++		goto err;
++
++	WRITE_TABLE(c, run);
++	ret = readl_poll_timeout(c->bt + BT_SW_DBG_CTL, v, v == BT_ROM_DONE, 5000, 1000000);
++	if (ret) {
++		dev_err(c->dev, "Bluetooth boot ROM: %pe (%#010x)\n", ERR_PTR(ret), v);
++		goto err;
++	}
++
++	WRITE_TABLE(c, own);
++	ret = consys_wait(c, HOST_BT_LPCTL, !(v & BIT(2)), 100000, "Bluetooth core wake-up");
++	if (ret)
++		goto err;
++	writel(1, c->base + HOST_BT_IRQ_STAT);
++
++	return 0;
++
++err:
++	consys_bt_stop(c);
++	return ret;
++}
++
 +/*
 + * The consumers are the child devices, which keep the subsystem on while they use their line; one
 + * that is asserted after the subsystem went off has nothing left to do.
@@ -10424,7 +11269,10 @@ index 000000000..691641348
 +{
 +	struct consys *c = container_of(rcdev, struct consys, rcdev);
 +
-+	consys_wifi_stop(c);
++	if (id == MT6878_CONSYS_RST_BT)
++		consys_bt_stop(c);
++	else
++		consys_wifi_stop(c);
 +
 +	return 0;
 +}
@@ -10436,7 +11284,7 @@ index 000000000..691641348
 +	if (!pm_runtime_active(c->dev))
 +		return -EAGAIN;
 +
-+	return consys_wifi_start(c);
++	return id == MT6878_CONSYS_RST_BT ? consys_bt_start(c) : consys_wifi_start(c);
 +}
 +
 +static const struct reset_control_ops consys_reset_ops = {
@@ -10468,6 +11316,7 @@ index 000000000..691641348
 +{
 +	struct consys *c = dev_get_drvdata(dev);
 +
++	consys_bt_stop(c);
 +	consys_wifi_stop(c);
 +	writel(readl(c->base + CFG_ON_ADIE_CTL) & ~BIT(0), c->base + CFG_ON_ADIE_CTL);
 +
@@ -10492,6 +11341,10 @@ index 000000000..691641348
 +	c->base = devm_platform_ioremap_resource(pdev, 0);
 +	if (IS_ERR(c->base))
 +		return PTR_ERR(c->base);
++
++	c->bt = devm_platform_ioremap_resource(pdev, 1);
++	if (IS_ERR(c->bt))
++		return PTR_ERR(c->bt);
 +
 +	for (i = 0; i < ARRAY_SIZE(c->supplies); i++)
 +		c->supplies[i].supply = consys_supplies[i];

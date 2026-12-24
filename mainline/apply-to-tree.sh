@@ -36,6 +36,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/pmdomain/mediatek/mt6878-pm-domains.h \
          drivers/input/keyboard/mtk-pmic-keys.c \
          drivers/soc/mediatek/mt6878-consys.c \
+         drivers/bluetooth/btmt6878.c \
          drivers/net/wireless/mediatek/mt76/mt7921/soc.c \
          drivers/net/wireless/mediatek/mt76/mt7921/soc.h \
          drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c \
@@ -52,6 +53,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          Documentation/devicetree/bindings/thermal/mediatek,mt6878-lvts.yaml \
          Documentation/devicetree/bindings/power/mediatek,mt6878-gpufreq.yaml \
          Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6878-consys.yaml \
+         Documentation/devicetree/bindings/net/bluetooth/mediatek,mt6878-bluetooth.yaml \
          Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml; do
     install -Dm644 "$M/$f" "$T/$f"
 done
@@ -418,6 +420,23 @@ kconfig("drivers/soc/mediatek", "MTK_DEVAPC", "MTK_MT6878_CONSYS", '''\
 ''')
 make("drivers/soc/mediatek", "obj-$(CONFIG_MTK_DEVAPC) += mtk-devapc.o",
      "obj-$(CONFIG_MTK_MT6878_CONSYS) += mt6878-consys.o")
+
+kconfig("drivers/bluetooth", "BT_MTKUART", "BT_MT6878", '''\
+\ttristate "MediaTek MT6878 Bluetooth driver"
+\tdepends on ARCH_MEDIATEK || COMPILE_TEST
+\tdepends on OF && HAS_IOMEM
+\tdepends on USB || !BT_HCIBTUSB_MTK
+\tselect BT_MTK
+\thelp
+\t  Say Y or M for the Bluetooth core inside the MediaTek MT6878
+\t  (Dimensity 7300). It needs the driver of the radio subsystem
+\t  around it (MTK_MT6878_CONSYS). The bootloader loads its firmware.
+
+\t  To compile this driver as a module, choose M here: the module
+\t  will be called btmt6878.
+''')
+make("drivers/bluetooth", "obj-$(CONFIG_BT_MTKUART)\t+= btmtkuart.o",
+     "obj-$(CONFIG_BT_MT6878)\t\t+= btmt6878.o")
 
 # without these the driver refuses drive-strength in the device tree
 insert("drivers/pinctrl/mediatek/pinctrl-mt6878.c", "\t.adv_drive_get = mtk_pinconf_adv_drive_get,\n",

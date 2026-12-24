@@ -669,7 +669,7 @@
 		/* the radios: Wi-Fi, Bluetooth, GNSS, FM (digital part; the radio chip is separate) */
 		consys: consys@18000000 {
 			compatible = "mediatek,mt6878-consys";
-			reg = <0 0x18000000 0 0x700000>;
+			reg = <0 0x18000000 0 0x700000>, <0 0x18800000 0 0x30000>;
 			power-domains = <&spm MT6878_POWER_DOMAIN_CONN>;
 			mediatek,topckgen = <&topckgen>;
 			#reset-cells = <1>;
@@ -685,6 +685,14 @@
 				interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>;
 				resets = <&consys MT6878_CONSYS_RST_WIFI>;
 				reset-names = "consys";
+			};
+
+			/* the doorbells; the data goes through the firmware's memory */
+			consys_bt: bluetooth@1803f000 {
+				compatible = "mediatek,mt6878-bluetooth";
+				reg = <0 0x1803f000 0 0x100>;
+				interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH 0>;
+				resets = <&consys MT6878_CONSYS_RST_BT>;
 			};
 		};
 

@@ -245,7 +245,7 @@ by `initramfs/init` right before the vendor module it replaces.
   7. ~~Wi-Fi~~ **works as a station and as a hotspot since 24 Dec (runs 100-106)**: mainline's `mt7921` with a
      platform part (`mt7921/soc.c`, `soc_mcu.c`, `soc_nvram.c`) on top of
      `drivers/soc/mediatek/mt6878-consys.c`, which switches the radio subsystem on while a core
-     is in use and offers a reset line per core (Bluetooth can hook in there). Both have bindings.
+     is in use and offers a reset line per core (Bluetooth uses one as well). Both have bindings.
      The firmware knows only the older "CE" commands, so the driver translates; it shares out
      the channel time and negotiates the aggregation itself, and cannot switch the RX header
      translation per station. Before the start the boot ROM calibrates the radio with the
@@ -280,12 +280,32 @@ by `initramfs/init` right before the vendor module it replaces.
      `drive-strength`.
      Upstream candidate: the error code of a missing firmware file ends up as capability bits
      (`mt792x_core.c`).
-  8. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
+  8. ~~Bluetooth~~ **works since 24 Dec (runs 107-109)**: own driver `drivers/bluetooth/btmt6878.c`,
+     a child of the radio subsystem (`mt6878-consys.c` has the core's power sequence and its reset
+     line). The bootloader has loaded the firmware; HCI packets go through two rings in its memory
+     (the vendor's "BEIF"). The core is off while the HCI device is closed; the first start
+     calibrates the radio (0.6 s, 0.9 s in all). `tetris-bt-addr@hci0` (udev rule) hands over
+     the address from `nvdata`, without it BlueZ does not use the controller.
+     Tested: scans (9 to 11 devices, 7 with Wi-Fi connected), no lost ping on Wi-Fi during a scan,
+     LE connection to a PC with intact data (only 9 packets: the PC then asked for a pairing and closed it),
+     dozens of times off and on, restart after a provoked firmware crash,
+     suspend with `pm_test` "devices", unloading while it is on, the address service after
+     loading the driver twice.
+     Not tested: pairing, audio (A2DP, calls), keyboards and mice, transfer speed, real sleep,
+     the address service at a normal boot.
+     Findings: the firmware claims support for synchronization trains and the newer codec commands but refuses them
+     (the driver hides both); it often switches off before it answers the command for that; with
+     "no preference" as transmit power, which 7.3 asks for, it advertises with only -22 dBm. The
+     vendor kernel gets the same values for the same commands. A PC did not see
+     the phone's LE advertising in short tests, under either kernel; cause open.
+     Next: the core's sleep mode (it stays awake while Bluetooth is on), keeping the
+     calibration over a restart, the modem's coexistence signal once there is a modem.
+  9. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.
 - **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`
   plus HBM patch 0003; a mainline DRM panel driver is a candidate once there is a display path.
-- Blocked (need blobs or a whole subsystem): display path, modem, Bluetooth, GNSS, camera,
+- Blocked (need blobs or a whole subsystem): display path, modem, GNSS, camera,
   sensors hub, fingerprint TEE.
 - Chips in the vendor DT that are **not fitted** on this phone (no nodes needed): rt5133, both
   rt6160, rt4831, rt5512, upm6720.
