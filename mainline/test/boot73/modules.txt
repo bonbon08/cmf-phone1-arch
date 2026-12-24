@@ -18,5 +18,8 @@ sound/core/snd-timer.ko
 sound/core/snd.ko
 sound/soc/codecs/snd-soc-aw88261.ko
 sound/soc/codecs/snd-soc-aw88395-lib.ko
+sound/soc/mediatek/common/snd-soc-mtk-common.ko
+sound/soc/mediatek/mt6878/mt6878-afe-pcm.ko
+sound/soc/mediatek/mt6878/mt6878-card.ko
 sound/soc/snd-soc-core.ko
 sound/soundcore.ko

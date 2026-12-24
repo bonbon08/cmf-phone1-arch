@@ -6,8 +6,8 @@
 #include <dt-bindings/power/mediatek,mt6878-power.h>
 
 /*
- * MT6878 power domain support. Only the domain of the radios (Wi-Fi, Bluetooth, GNSS, FM) so
- * far; the bootloader leaves it off. The others stay as the bootloader set them.
+ * MT6878 power domain support. Only the domains of the radios (Wi-Fi, Bluetooth, GNSS, FM) and
+ * of the audio front end so far. The others stay as the bootloader set them.
  */
 
 /* TOP_AXI registers */
@@ -20,6 +20,11 @@
 #define MT6878_TOP_AXI_PROT_EN_INFRASYS_STA_1_CLR	0x0c58
 #define MT6878_TOP_AXI_PROT_EN_INFRASYS_STA_1_RDY	0x0c5c
 #define MT6878_TOP_AXI_PROT_EN_INFRASYS_STA_1_CONN	BIT(12)
+
+#define MT6878_TOP_AXI_PROT_EN_PERISYS_STA_0_SET	0x0c84
+#define MT6878_TOP_AXI_PROT_EN_PERISYS_STA_0_CLR	0x0c88
+#define MT6878_TOP_AXI_PROT_EN_PERISYS_STA_0_RDY	0x0c8c
+#define MT6878_TOP_AXI_PROT_EN_PERISYS_STA_0_AUDIO	BIT(6)
 
 #define MT6878_TOP_AXI_PROT_EN_MCU_STA_0_SET		0x0c94
 #define MT6878_TOP_AXI_PROT_EN_MCU_STA_0_CLR		0x0c98
@@ -66,6 +71,23 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6878[] = {
 					MT6878_TOP_AXI_PROT_EN_INFRASYS_STA_0_RDY),
 		},
 		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+	},
+	[MT6878_POWER_DOMAIN_AUDIO] = {
+		.name = "audio",
+		.sta_mask = MT6878_PWR_ACK,
+		.sta2nd_mask = MT6878_PWR_ACK_2ND,
+		.ctl_offs = 0xe18,
+		.pwr_sta_offs = 0xe18,
+		.pwr_sta2nd_offs = 0xe18,
+		.sram_pdn_bits = BIT(8),
+		.sram_pdn_ack_bits = BIT(12),
+		.bp_cfg = {
+			BUS_PROT_WR_IGN(INFRA,
+					MT6878_TOP_AXI_PROT_EN_PERISYS_STA_0_AUDIO,
+					MT6878_TOP_AXI_PROT_EN_PERISYS_STA_0_SET,
+					MT6878_TOP_AXI_PROT_EN_PERISYS_STA_0_CLR,
+					MT6878_TOP_AXI_PROT_EN_PERISYS_STA_0_RDY),
+		},
 	},
 };
 

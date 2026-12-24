@@ -109,8 +109,10 @@ examples:
 
             bluetooth@1803f000 {
                 compatible = "mediatek,mt6878-bluetooth";
-                reg = <0 0x1803f000 0 0x100>;
-                interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH>;
+                reg = <0 0x1803f000 0 0x100>, <0 0x18830000 0 0x2000>,
+                      <0 0x18840000 0 0x20000>;
+                interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH>,
+                             <GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH>;
                 resets = <&consys MT6878_CONSYS_RST_BT>;
                 memory-region = <&consys_mem>;
             };

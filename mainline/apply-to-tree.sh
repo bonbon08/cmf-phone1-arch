@@ -41,6 +41,10 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/net/wireless/mediatek/mt76/mt7921/soc.h \
          drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c \
          drivers/net/wireless/mediatek/mt76/mt7921/soc_nvram.c \
+         sound/soc/mediatek/mt6878/Makefile \
+         sound/soc/mediatek/mt6878/mt6878-reg.h \
+         sound/soc/mediatek/mt6878/mt6878-afe-pcm.c \
+         sound/soc/mediatek/mt6878/mt6878-card.c \
          include/linux/regulator/mt6369-regulator.h \
          include/dt-bindings/clock/mediatek,mt6878-clk.h \
          include/dt-bindings/power/mediatek,mt6878-power.h \
@@ -54,6 +58,8 @@ for f in drivers/input/misc/rt6010-haptic.c \
          Documentation/devicetree/bindings/power/mediatek,mt6878-gpufreq.yaml \
          Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6878-consys.yaml \
          Documentation/devicetree/bindings/net/bluetooth/mediatek,mt6878-bluetooth.yaml \
+         Documentation/devicetree/bindings/sound/mediatek,mt6878-afe.yaml \
+         Documentation/devicetree/bindings/sound/mediatek,mt6878-sound.yaml \
          Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml; do
     install -Dm644 "$M/$f" "$T/$f"
 done
@@ -270,7 +276,7 @@ insert("drivers/gpu/drm/sysfb/simpledrm.c",
        "\tret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));\n"
        "\tif (ret)\n\t\treturn ERR_PTR(ret);\n\n")
 
-# MT6878 power domain of the radios
+# MT6878 power domains of the radios and the audio front end
 insert("drivers/pmdomain/mediatek/mtk-pm-domains.c", '#include "mt6893-pm-domains.h"\n',
        '#include "mt6878-pm-domains.h"\n')
 insert("drivers/pmdomain/mediatek/mtk-pm-domains.c",
@@ -437,6 +443,33 @@ kconfig("drivers/bluetooth", "BT_MTKUART", "BT_MT6878", '''\
 ''')
 make("drivers/bluetooth", "obj-$(CONFIG_BT_MTKUART)\t+= btmtkuart.o",
      "obj-$(CONFIG_BT_MT6878)\t\t+= btmt6878.o")
+
+kconfig("sound/soc/mediatek", "SND_SOC_MT7986", "SND_SOC_MT6878", '''\
+\ttristate "ASoC support for MediaTek MT6878 chip"
+\tdepends on ARCH_MEDIATEK || COMPILE_TEST
+\tdepends on COMMON_CLK && HAVE_ARM_SMCCC
+\tselect REGMAP_MMIO
+\tselect SND_SOC_MEDIATEK
+\thelp
+\t  Say Y or M for the audio front end of the MediaTek MT6878
+\t  (Dimensity 7300): playback to the I2S port of the speaker.
+
+\t  To compile this driver as a module, choose M here: the module
+\t  will be called mt6878-afe-pcm.
+
+config SND_SOC_MT6878_CARD
+\ttristate "Sound card of phones with the MediaTek MT6878"
+\tdepends on SND_SOC_MT6878
+\thelp
+\t  Say Y or M for the sound card of phones with the MediaTek MT6878.
+\t  The codecs are named in the device tree, their drivers have
+\t  options of their own.
+
+\t  To compile this driver as a module, choose M here: the module
+\t  will be called mt6878-card.
+''')
+make("sound/soc/mediatek", "obj-$(CONFIG_SND_SOC_MT6797) += mt6797/",
+     "obj-$(CONFIG_SND_SOC_MT6878) += mt6878/")
 
 # without these the driver refuses drive-strength in the device tree
 insert("drivers/pinctrl/mediatek/pinctrl-mt6878.c", "\t.adv_drive_get = mtk_pinconf_adv_drive_get,\n",
