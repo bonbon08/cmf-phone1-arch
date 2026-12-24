@@ -290,7 +290,7 @@ clocks (`mediatek-cpufreq-hw`), 23 temperature sensors (`mt6878-lvts.c`, read-on
 runs them) and the power and volume keys work too. Writing to UFS is not tested; the display path
 and modem are still missing.
 
-Wi-Fi works as a station (tested on 2.4 GHz with WPA2) with mainline's `mt7921`, which gets a
+Wi-Fi works as a station and as a hotspot (both tested on 2.4 GHz with WPA2) with mainline's `mt7921`, which gets a
 platform part in `mt7921/soc*.c`. The core is the MT7921's, but on the SoC's bus, and three things
 differ. The bootloader has already loaded the firmware, the driver only starts it. That firmware
 knows only MediaTek's older command set, so `soc_mcu.c` translates mt76's commands. And the radio's
@@ -304,8 +304,11 @@ The radio subsystem around the core has its own driver, `drivers/soc/mediatek/mt
 switches power, supplies and clocks on while one of the radios is in use, and gives each core a
 reset line that starts its boot ROM. The Wi-Fi driver uses that to start the firmware again after a
 crash, and to switch the core off during suspend (tested with `pm_test`, not with real sleep).
-Access point mode is missing, and the firmware's own power saving stays off because it lost
-packets in tests.
+The firmware's own power saving stays off because it lost packets in tests.
+
+As a hotspot the firmware sends the beacons itself; the driver hands it their contents. It drops
+frames for a station it is still setting up, so the driver waits for its answer before it lets the
+association be confirmed. Tested with one client; not through NetworkManager yet.
 
 The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
 power and clocks, our tree adds the MT6878 to the two drivers that talk to it. Mesa supports the

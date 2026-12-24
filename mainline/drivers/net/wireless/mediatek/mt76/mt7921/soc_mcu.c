@@ -23,6 +23,8 @@
 #define CE_CMD_BSS_INFO			CE_CMD(0x12)
 #define CE_CMD_STA_UPDATE		CE_CMD(0x13)
 #define CE_CMD_STA_REMOVE		CE_CMD(0x14)
+#define CE_CMD_BSS_CREATED		CE_CMD(0x15)
+#define CE_CMD_BEACON			CE_CMD(0x18)
 
 #define CE_EVENT_SLEEPY_INFO		0x07
 #define CE_EVENT_RX_ADDBA		0x0a
@@ -33,14 +35,30 @@
 #define CE_EVENT_ADD_KEY_DONE		0x24
 #define CE_EVENT_TX_ADDBA		0x2e
 
+#define CE_NETWORK_STA			0
+#define CE_NETWORK_AP			1	/* also Wi-Fi Direct */
+#define CE_OP_MODE_AP			2
+
+#define CE_AUTH_OPEN			0
 #define CE_AUTH_WPA2_PSK		7
+#define CE_ENC_NONE			1
 #define CE_ENC_CCMP			6
+
+#define CE_BEACON_UPDATE_ALL		1
+#define CE_BEACON_MAX_IES		600
+/* the firmware fills in the bitmap of the sleeping stations and expects room for all of them */
+#define CE_BEACON_TIM_LEN		(3 + DIV_ROUND_UP(CE_MAX_STATIONS, 8))
+#define CE_MAX_STATIONS			27
+
+/* directed, all multicast and broadcast frames; the requests an access point has to answer */
+#define CE_RX_FILTER_AP			(GENMASK(31, 28) | BIT(3) | BIT(2) | BIT(0))
 
 #define CE_STA_NONE			0xfe
 #define CE_WLAN_IDX_NONE		0xff
 #define CE_BAND_AUTO			4
 
 #define CE_STA_TYPE_AP			(BIT(6) | BIT(0))	/* AP, not Wi-Fi Direct */
+#define CE_STA_TYPE_CLIENT		(BIT(5) | BIT(1))	/* of an interface of type AP */
 
 #define CE_RATE_CCK_1M			0x00
 #define CE_RATE_OFDM_6M			0x4b
@@ -301,6 +319,34 @@ struct ce_pm_connected {
 	u8 pad;
 } __packed;
 
+struct ce_bss_created {
+	u8 bss_idx;
+	u8 dtim_period;
+	__le16 bcn_interval;
+	__le16 atim_window;
+	u8 rsv[2];
+} __packed;
+
+struct ce_beacon {
+	u8 method;
+	u8 bss_idx;
+	u8 rsv[2];
+	__le16 capab;
+	__le16 len;
+	u8 ies[CE_BEACON_MAX_IES];
+} __packed;
+
+struct ce_rx_filter {
+	__le32 filter;
+	u8 rsv[64];
+} __packed;
+
+struct ce_sta_activated {
+	u8 addr[ETH_ALEN];
+	u8 sta_idx;
+	u8 bss_idx;
+} __packed;
+
 struct ce_rx_addba {
 	u8 sta_idx;
 	u8 dialog_token;
@@ -394,6 +440,7 @@ static int mt7921_soc_bss_activate(struct mt76_dev *mdev, u8 idx, bool active)
 	struct ce_bss_activate req = {
 		.bss_idx = idx,
 		.active = active,
+		.network = bss->ap ? CE_NETWORK_AP : CE_NETWORK_STA,
 		.omac_idx = bss->omac_idx,
 		.bmc_wlan_idx = bss->bmc_wlan_idx,
 	};
@@ -418,8 +465,8 @@ static int mt7921_soc_bss_update(struct mt76_dev *mdev, u8 idx)
 		.ap_sta = bss->ap_sta,
 		.fixed_rate = cpu_to_le16(mt7921_soc_fixed_rate(bss)),
 		.nonht_phy = is_2g ? PHY_TYPE_ERP_INDEX : PHY_TYPE_OFDM_INDEX,
-		.auth = CE_AUTH_WPA2_PSK,
-		.enc = CE_ENC_CCMP,
+		.auth = bss->open ? CE_AUTH_OPEN : CE_AUTH_WPA2_PSK,
+		.enc = bss->open ? CE_ENC_NONE : CE_ENC_CCMP,
 		.phy_set = bss->phy_set,
 		.bmc_wlan_idx = bss->bmc_wlan_idx,
 		.rlm = {
@@ -447,6 +494,13 @@ static int mt7921_soc_bss_update(struct mt76_dev *mdev, u8 idx)
 	req.basic_rates = cpu_to_le16(basic);
 	req.rlm.basic_rates = req.basic_rates;
 	ether_addr_copy(req.bssid, bss->bssid);
+
+	if (bss->ap) {
+		req.op_mode = CE_OP_MODE_AP;
+		req.is_ap = 1;
+		req.ssid_len = bss->ssid_len;
+		memcpy(req.ssid, bss->ssid, bss->ssid_len);
+	}
 
 	return mt7921_soc_ce_send(mdev, CE_CMD_BSS_INFO, &req, sizeof(req));
 }
@@ -476,12 +530,26 @@ static int mt7921_soc_bss_basic(struct mt76_dev *mdev, u8 idx,
 {
 	struct mt7921_soc_bss *bss = &mt7921_soc(mdev)->bss[idx];
 	bool connected = basic->active && !basic->conn_state;
+	bool ap = basic->conn_type == cpu_to_le32(CONNECTION_INFRA_AP);
 	int ret;
 
-	if (basic->conn_type != cpu_to_le32(CONNECTION_INFRA_STA))
+	if (!ap && basic->conn_type != cpu_to_le32(CONNECTION_INFRA_STA))
 		return -EOPNOTSUPP;
 
-	if (bss->connected && !connected) {
+	if (!bss->active) {
+		bss->ap = ap;
+		bss->open = false;
+		bss->ssid_len = 0;
+		bss->basic_rates = 0;
+		bss->clients = 0;
+	}
+	if (ap) {
+		connected = bss->clients;
+		bss->dtim_period = basic->dtim_period;
+		bss->bcn_interval = le16_to_cpu(basic->bcn_interval);
+	}
+
+	if (!ap && bss->connected && !connected) {
 		u8 abort[4] = { idx };
 
 		ret = mt7921_soc_ce_send(mdev, MCU_CE_CMD(SET_BSS_ABORT),
@@ -510,6 +578,139 @@ static int mt7921_soc_bss_basic(struct mt76_dev *mdev, u8 idx,
 	}
 
 	return bss->active ? 0 : mt7921_soc_bss_activate(mdev, idx, true);
+}
+
+static bool mt7921_soc_has_ap(struct mt7921_soc *soc)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(soc->bss); i++)
+		if (soc->bss[i].beaconing)
+			return true;
+
+	return false;
+}
+
+/* with an access point the requests of the stations have to come through */
+static int mt7921_soc_rx_filter(struct mt76_dev *mdev)
+{
+	struct ce_rx_filter req = {};
+
+	if (mt7921_soc_has_ap(mt7921_soc(mdev)))
+		req.filter = cpu_to_le32(CE_RX_FILTER_AP);
+
+	return mt7921_soc_ce_send(mdev, MCU_CE_CMD(SET_RX_FILTER), &req, sizeof(req));
+}
+
+/* as filled in by mt7921_mcu_uni_add_beacon_offload() */
+struct mt7921_soc_beacon_tlv {
+	__le16 tag;
+	__le16 len;
+	__le16 tim_ie_pos;
+	__le16 csa_ie_pos;
+	__le16 bcc_ie_pos;
+	u8 enable;
+	u8 type;
+	__le16 pkt_len;
+	u8 pkt[];
+} __packed;
+
+/* the firmware builds the header of the beacon itself and wants only the elements */
+static int mt7921_soc_beacon(struct mt76_dev *mdev, u8 idx,
+			     const struct mt7921_soc_beacon_tlv *tlv)
+{
+	struct mt7921_soc_bss *bss = &mt7921_soc(mdev)->bss[idx];
+	int len = le16_to_cpu(tlv->pkt_len) - MT_TXD_SIZE, ret;
+	const struct ieee80211_mgmt *mgmt = (const void *)(tlv->pkt + MT_TXD_SIZE);
+	const struct element *elem;
+	struct ce_beacon *req;
+	bool update = !bss->beaconing, open;
+	u16 capab, pos = 0;
+
+	if (!bss->ap || !bss->active)
+		return -EINVAL;
+	if (le16_to_cpu(tlv->len) < sizeof(*tlv) + le16_to_cpu(tlv->pkt_len) ||
+	    len < (int)offsetof(struct ieee80211_mgmt, u.beacon.variable))
+		return -EINVAL;
+	len -= offsetof(struct ieee80211_mgmt, u.beacon.variable);
+
+	req = kzalloc_obj(*req);
+	if (!req)
+		return -ENOMEM;
+
+	for_each_element(elem, mgmt->u.beacon.variable, len) {
+		u8 size = elem->datalen;
+
+		if (elem->id == WLAN_EID_TIM)
+			size = max_t(u8, size, CE_BEACON_TIM_LEN);
+		if (pos + 2 + size > sizeof(req->ies)) {
+			ret = -E2BIG;
+			goto out;
+		}
+		if (elem->id == WLAN_EID_SSID && elem->datalen <= sizeof(bss->ssid)) {
+			update |= bss->ssid_len != elem->datalen ||
+				  memcmp(bss->ssid, elem->data, elem->datalen);
+			bss->ssid_len = elem->datalen;
+			memcpy(bss->ssid, elem->data, elem->datalen);
+		}
+		req->ies[pos] = elem->id;
+		req->ies[pos + 1] = size;
+		memcpy(&req->ies[pos + 2], elem->data, elem->datalen);
+		pos += 2 + size;
+	}
+
+	capab = le16_to_cpu(mgmt->u.beacon.capab_info);
+	open = !(capab & WLAN_CAPABILITY_PRIVACY);
+	update |= bss->open != open;
+	bss->open = open;
+	req->method = CE_BEACON_UPDATE_ALL;
+	req->bss_idx = idx;
+	req->capab = cpu_to_le16(capab);
+	req->len = cpu_to_le16(pos);
+
+	/*
+	 * The name of the network and its encryption are known only now. Later
+	 * beacons, such as those for a station that joins, rarely change them.
+	 */
+	ret = update ? mt7921_soc_bss_update(mdev, idx) : 0;
+	if (!ret)
+		ret = mt7921_soc_ce_send(mdev, CE_CMD_BEACON, req,
+					 offsetof(struct ce_beacon, ies) + pos);
+	if (!ret && !bss->beaconing) {
+		struct ce_bss_created created = {
+			.bss_idx = idx,
+			.dtim_period = bss->dtim_period,
+			.bcn_interval = cpu_to_le16(bss->bcn_interval),
+		};
+
+		ret = mt7921_soc_ce_send(mdev, CE_CMD_BSS_CREATED, &created, sizeof(created));
+		bss->beaconing = !ret;
+		if (!ret)
+			ret = mt7921_soc_rx_filter(mdev);
+	}
+out:
+	kfree(req);
+
+	return ret;
+}
+
+/*
+ * mt7921_mcu_set_bss_pm() wakes up the power management of an access point like that of a
+ * station. Here it gets a command of its own, which mt7921_soc_beacon() sends.
+ */
+static int mt7921_soc_ap_pm(struct mt76_dev *mdev, int cmd, u8 idx)
+{
+	struct mt7921_soc_bss *bss = &mt7921_soc(mdev)->bss[idx];
+	u8 abort[4] = { idx };
+	int ret;
+
+	if (cmd != MCU_CE_CMD(SET_BSS_ABORT) || !bss->beaconing)
+		return 0;
+
+	bss->beaconing = false;
+	ret = mt7921_soc_ce_send(mdev, MCU_CE_CMD(SET_BSS_ABORT), abort, sizeof(abort));
+
+	return ret ?: mt7921_soc_rx_filter(mdev);
 }
 
 /* as filled in by mt76_connac_mcu_uni_set_chctx() */
@@ -618,6 +819,8 @@ static int mt7921_soc_bss_info(struct mt76_dev *mdev, const u8 *data, const u8 *
 				return ret;
 			break;
 		}
+		case UNI_BSS_INFO_BCN_CONTENT:
+			return mt7921_soc_beacon(mdev, idx, (const void *)tlv);
 		case UNI_BSS_INFO_HE_BASIC:
 		case UNI_BSS_INFO_11V_MBSSID:
 			break;
@@ -686,11 +889,12 @@ static int mt7921_soc_set_key(struct mt76_dev *mdev, u8 bss_idx, u8 wlan_idx,
 {
 	struct mt7921_soc *soc = mt7921_soc(mdev);
 	struct mt7921_soc_bss *bss = &soc->bss[bss_idx];
-	bool pairwise = wlan_idx != bss->bmc_wlan_idx;
+	bool pairwise = wlan_idx != bss->bmc_wlan_idx;	/* an AP also sends with its group key */
 	struct ce_key req = {
 		.add = sec->add == SET_KEY,
 		.pairwise = pairwise,
-		.tx_key = pairwise,
+		.tx_key = pairwise || bss->ap,
+		.authenticator = bss->ap,
 		.bss_idx = bss_idx,
 		.wlan_idx = wlan_idx,
 	};
@@ -726,6 +930,48 @@ static u16 mt7921_soc_rates(const struct mt7921_soc_bss *bss, u16 rates)
 	if (bss->band == 1)
 		return (rates & 0xf) | (rates >> 4) << 6;
 	return rates << 6;
+}
+
+/* to the firmware an access point is connected as long as it has a station */
+static int mt7921_soc_ap_client(struct mt76_dev *mdev, u8 bss_idx, u8 idx, bool assoc)
+{
+	struct mt7921_soc *soc = mt7921_soc(mdev);
+	struct mt7921_soc_bss *bss = &soc->bss[bss_idx];
+
+	if (soc->sta[idx].assoc == assoc)
+		return 0;
+
+	soc->sta[idx].assoc = assoc;
+	bss->clients += assoc ? 1 : -1;
+	if (bss->connected == !!bss->clients)
+		return 0;
+
+	bss->connected = bss->clients;
+
+	return bss->active ? mt7921_soc_bss_update(mdev, bss_idx) : 0;
+}
+
+/*
+ * The firmware needs about a millisecond to set up a station that joins an access point, and drops
+ * the frames for it until then: the answer to the request to associate would get lost.
+ */
+static int mt7921_soc_sta_activate(struct mt76_dev *mdev, struct ce_sta_update *req)
+{
+	struct mt7921_soc *soc = mt7921_soc(mdev);
+	int ret;
+
+	req->need_resp = 1;
+	WRITE_ONCE(soc->sta_wait, req->sta_idx);
+	reinit_completion(&soc->sta_done);
+
+	ret = mt7921_soc_ce_send(mdev, CE_CMD_STA_UPDATE, req, sizeof(*req));
+	if (ret)
+		return ret;
+
+	if (!wait_for_completion_timeout(&soc->sta_done, msecs_to_jiffies(200)))
+		dev_warn(mdev->dev, "no answer to the setup of station %u\n", req->sta_idx);
+
+	return 0;
 }
 
 static int mt7921_soc_sta_rec(struct mt76_dev *mdev, const u8 *data, const u8 *end)
@@ -847,14 +1093,17 @@ static int mt7921_soc_sta_rec(struct mt76_dev *mdev, const u8 *data, const u8 *e
 		if (bss->ap_sta == idx)
 			bss->ap_sta = CE_STA_NONE;
 
-		return mt7921_soc_ce_send(mdev, CE_CMD_STA_REMOVE, &rem, sizeof(rem));
+		ret = mt7921_soc_ce_send(mdev, CE_CMD_STA_REMOVE, &rem, sizeof(rem));
+		return ret ?: mt7921_soc_ap_client(mdev, bss_idx, idx, false);
 	}
 
 	if (!update)
 		return 0;
 
-	if (basic->conn_type != cpu_to_le32(CONNECTION_INFRA_AP))
+	if (basic->conn_type != cpu_to_le32(bss->ap ? CONNECTION_INFRA_STA : CONNECTION_INFRA_AP))
 		return -EOPNOTSUPP;
+	if (bss->ap)
+		req.type = CE_STA_TYPE_CLIENT;
 
 	soc->sta[idx].used = true;
 	ether_addr_copy(soc->sta[idx].addr, basic->peer_addr);
@@ -864,9 +1113,16 @@ static int mt7921_soc_sta_rec(struct mt76_dev *mdev, const u8 *data, const u8 *e
 	req.qos = basic->qos;
 	req.fixed_rate = cpu_to_le16(mt7921_soc_fixed_rate(bss));
 
-	ret = mt7921_soc_ce_send(mdev, CE_CMD_STA_UPDATE, &req, sizeof(req));
+	if (bss->ap && req.state >= MT76_STA_INFO_STATE_ASSOC)
+		ret = mt7921_soc_sta_activate(mdev, &req);
+	else
+		ret = mt7921_soc_ce_send(mdev, CE_CMD_STA_UPDATE, &req, sizeof(req));
 	if (ret)
 		return ret;
+
+	if (bss->ap)
+		return req.state < MT76_STA_INFO_STATE_ASSOC ? 0 :
+		       mt7921_soc_ap_client(mdev, bss_idx, idx, true);
 
 	/* the interface refers to the station of its access point */
 	bss->ap_sta = idx;
@@ -1001,6 +1257,12 @@ int mt7921_soc_mcu_send_message(struct mt76_dev *mdev, struct sk_buff *skb,
 		ret = mt7921_soc_channel_domain(mdev, data, end);
 	} else if (cmd == MCU_CE_CMD(SET_RATE_TX_POWER)) {
 		ret = 0;	/* not supported: the firmware keeps its own limits */
+	} else if ((cmd == MCU_CE_CMD(SET_BSS_ABORT) || cmd == MCU_CE_CMD(SET_BSS_CONNECTED)) &&
+		   data[0] < ARRAY_SIZE(mt7921_soc(mdev)->bss) &&
+		   mt7921_soc(mdev)->bss[data[0]].ap) {
+		ret = mt7921_soc_ap_pm(mdev, cmd, data[0]);
+	} else if (cmd == MCU_CE_CMD(SET_RX_FILTER) && mt7921_soc_has_ap(mt7921_soc(mdev))) {
+		ret = mt7921_soc_rx_filter(mdev);
 	} else if (cmd == MCU_UNI_CMD(DEV_INFO_UPDATE)) {
 		ret = mt7921_soc_dev_info(mdev, data, end);
 	} else if (cmd == MCU_UNI_CMD(BSS_INFO_UPDATE)) {
@@ -1133,8 +1395,15 @@ bool mt7921_soc_mcu_rx_event(struct mt7921_soc *soc, struct sk_buff *skb)
 		if (soc->dev.fw_debug)
 			return false;
 		break;
-	case CE_EVENT_SLEEPY_INFO:
 	case CE_EVENT_STA_ACTIVATED:
+		if (len >= (int)sizeof(struct ce_sta_activated)) {
+			const struct ce_sta_activated *sta = (const void *)rxd->tlv;
+
+			if (sta->sta_idx == READ_ONCE(soc->sta_wait))
+				complete(&soc->sta_done);
+		}
+		break;
+	case CE_EVENT_SLEEPY_INFO:
 	case CE_EVENT_BSS_ABSENCE:
 	case CE_EVENT_ADD_KEY_DONE:
 	case CE_EVENT_TX_ADDBA:

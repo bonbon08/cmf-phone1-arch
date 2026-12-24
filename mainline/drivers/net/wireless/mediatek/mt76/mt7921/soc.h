@@ -7,6 +7,7 @@
 struct mt7921_soc_sta {
 	u8 addr[ETH_ALEN];
 	bool used;
+	bool assoc;	/* with an access point of ours */
 };
 
 /* the firmware wants everything about an interface in one command, mt76 sends it in parts */
@@ -30,6 +31,16 @@ struct mt7921_soc_bss {
 	u8 ap_sta;
 	u16 aid;
 	u16 basic_rates;
+	/* access points only */
+	u16 bcn_interval;
+	u8 dtim_period;
+	u8 clients;
+	u8 ssid_len;
+	u8 ssid[IEEE80211_MAX_SSID_LEN];
+	bool ap;
+	bool open;
+	bool beaconing;
+
 	bool qos;
 	bool active;
 	bool connected;
@@ -48,6 +59,9 @@ struct mt7921_soc {
 	bool core_on;
 
 	struct delayed_work scan_timeout;
+
+	struct completion sta_done;	/* the firmware has set up a station */
+	u8 sta_wait;
 
 	struct sk_buff_head ba_events;
 	struct work_struct ba_work;

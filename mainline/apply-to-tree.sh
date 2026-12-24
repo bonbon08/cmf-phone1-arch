@@ -503,14 +503,91 @@ replace(f"{W}/mt792x_dma.c",
 # the error code of request_firmware() ended up as capability bits
 replace(f"{W}/mt792x_core.c",
         "\twiphy->max_scan_ie_len = MT76_CONNAC_SCAN_IE_LEN;\n",
-        "\t/* the firmware of the phones needs other commands for access points and Wi-Fi Direct */\n"
+        "\t/* Wi-Fi Direct needs other commands with the firmware of the phones */\n"
         "\tif (dev->is_soc) {\n"
-        "\t\twiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);\n"
-        "\t\twiphy->iface_combinations = NULL;\n"
-        "\t\twiphy->n_iface_combinations = 0;\n"
+        "\t\twiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |\n"
+        "\t\t\t\t\t BIT(NL80211_IFTYPE_AP);\n"
+        "\t\twiphy->iface_combinations = if_comb_soc;\n"
+        "\t\twiphy->n_iface_combinations = ARRAY_SIZE(if_comb_soc);\n"
         "\t}\n"
         "\n"
         "\twiphy->max_scan_ie_len = MT76_CONNAC_SCAN_IE_LEN;\n")
+replace(f"{W}/mt792x_core.c",
+        "static const struct ieee80211_iface_limit if_limits_chanctx_mcc[] = {\n",
+        "static const struct ieee80211_iface_limit if_limits_soc[] = {\n"
+        "\t{\n"
+        "\t\t.max = 1,\n"
+        "\t\t.types = BIT(NL80211_IFTYPE_STATION)\n"
+        "\t},\n"
+        "\t{\n"
+        "\t\t.max = 1,\n"
+        "\t\t.types = BIT(NL80211_IFTYPE_AP)\n"
+        "\t}\n"
+        "};\n"
+        "\n"
+        "static const struct ieee80211_iface_combination if_comb_soc[] = {\n"
+        "\t{\n"
+        "\t\t.limits = if_limits_soc,\n"
+        "\t\t.n_limits = ARRAY_SIZE(if_limits_soc),\n"
+        "\t\t.max_interfaces = 2,\n"
+        "\t\t.num_different_channels = 1,\n"
+        "\t\t.beacon_int_infra_match = true,\n"
+        "\t},\n"
+        "};\n"
+        "\n"
+        "static const struct ieee80211_iface_limit if_limits_chanctx_mcc[] = {\n")
+replace(f"{W}/mt7921/main.c",
+        "\t\tcase NL80211_IFTYPE_STATION:\n"
+        "\t\tcase NL80211_IFTYPE_AP:\n"
+        "\t\t\tbreak;\n"
+        "\t\tdefault:\n"
+        "\t\t\tcontinue;\n"
+        "\t\t}\n"
+        "\n"
+        "\t\tdata[idx].types_mask = BIT(i);\n",
+        "\t\tcase NL80211_IFTYPE_STATION:\n"
+        "\t\t\tbreak;\n"
+        "\t\tcase NL80211_IFTYPE_AP:\n"
+        "\t\t\t/* the SoC firmware wants more HE parameters than it gets */\n"
+        "\t\t\tif (container_of(phy, struct mt792x_dev, phy)->is_soc)\n"
+        "\t\t\t\tcontinue;\n"
+        "\t\t\tbreak;\n"
+        "\t\tdefault:\n"
+        "\t\t\tcontinue;\n"
+        "\t\t}\n"
+        "\n"
+        "\t\tdata[idx].types_mask = BIT(i);\n")
+replace(f"{W}/mt7921/mt7921.h",
+        "\tMT7921_ROC_REQ_ROC,\n"
+        "\tMT7921_ROC_REQ_NUM\n",
+        "\tMT7921_ROC_REQ_ROC,\n"
+        "\tMT7921_ROC_REQ_AP = 3,\t/* SoC only: an access point starts */\n"
+        "\tMT7921_ROC_REQ_NUM\n")
+replace(f"{W}/mt7921/main.c",
+        "\tmt792x_mutex_acquire(dev);\n"
+        "\n"
+        "\terr = mt76_connac_mcu_uni_add_bss(phy->mt76, vif, &mvif->sta.deflink.wcid,\n"
+        "\t\t\t\t\t  true, mvif->bss_conf.mt76.ctx);\n"
+        "\tif (err)\n"
+        "\t\tgoto out;\n"
+        "\n"
+        "\terr = mt7921_mcu_set_bss_pm(dev, vif, true);\n",
+        "\tmt792x_mutex_acquire(dev);\n"
+        "\n"
+        "\t/* the SoC firmware does not go to the channel of an access point by itself */\n"
+        "\tif (dev->is_soc) {\n"
+        "\t\terr = mt7921_set_roc(phy, mvif, mvif->bss_conf.mt76.ctx->def.chan,\n"
+        "\t\t\t\t     200, MT7921_ROC_REQ_AP);\n"
+        "\t\tif (err)\n"
+        "\t\t\tgoto out;\n"
+        "\t}\n"
+        "\n"
+        "\terr = mt76_connac_mcu_uni_add_bss(phy->mt76, vif, &mvif->sta.deflink.wcid,\n"
+        "\t\t\t\t\t  true, mvif->bss_conf.mt76.ctx);\n"
+        "\tif (err)\n"
+        "\t\tgoto out;\n"
+        "\n"
+        "\terr = mt7921_mcu_set_bss_pm(dev, vif, true);\n")
 replace(f"{W}/mt7921/init.c",
         "\t/* enable hardware rx header translation */\n"
         "\tmt76_set(dev, MT_MDP_DCR0, MT_MDP_DCR0_RX_HDR_TRANS_EN);\n",

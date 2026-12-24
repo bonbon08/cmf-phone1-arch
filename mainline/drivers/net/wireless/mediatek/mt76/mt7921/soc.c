@@ -460,6 +460,7 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 	soc = mt7921_soc(mdev);
 	soc->rst = rst;
 	soc->irq = irq;
+	init_completion(&soc->sta_done);
 	skb_queue_head_init(&soc->ba_events);
 	INIT_WORK(&soc->ba_work, mt7921_soc_ba_work);
 	INIT_DELAYED_WORK(&soc->scan_timeout, mt7921_soc_scan_timeout);

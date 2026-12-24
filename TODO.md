@@ -242,7 +242,7 @@ by `initramfs/init` right before the vendor module it replaces.
      Open: SuperTuxKart dies with SIGSEGV when it is terminated (both times; cause unknown).
      Not tested: Vulkan (panvk, needs a newer libdisplay-info), load over several minutes, GPU
      temperature (sensor 23 is left out).
-  7. ~~Wi-Fi~~ **works as a station since 24 Dec (runs 100-106)**: mainline's `mt7921` with a
+  7. ~~Wi-Fi~~ **works as a station and as a hotspot since 24 Dec (runs 100-106)**: mainline's `mt7921` with a
      platform part (`mt7921/soc.c`, `soc_mcu.c`, `soc_nvram.c`) on top of
      `drivers/soc/mediatek/mt6878-consys.c`, which switches the radio subsystem on while a core
      is in use and offers a reset line per core (Bluetooth can hook in there). Both have bindings.
@@ -261,12 +261,21 @@ by `initramfs/init` right before the vendor module it replaces.
      `wireless-regdb` and a country set the first scan finds some as well (now in the package list).
      Not tested: a connection on 5 GHz (no such network at hand), WPA3, open networks, real
      sleep, the service at a normal boot.
+     Hotspot: tested with one client on 2.4 GHz (20 MHz, 802.11n, WPA2, wpa_supplicant in AP
+     mode): joined twice at the first try with the final driver, address by DHCP, 100 MB download
+     at 3.7 MB/s, 20 of 20 pings beside it. The firmware drops frames for a station it is still
+     setting up, so the driver waits for its answer before the association is confirmed.
+     Not tested: hotspot through NetworkManager (`mode shared` needs `dnsmasq`, not installed)
+     and with internet access, several clients, 5 GHz, power saving clients over a longer time,
+     hotspot and station at the same time, a firmware crash with the hotspot on. No 802.11ax there.
      Next: `runtime-pm` together with `deep-sleep` (debugfs) lost all pings in one of three tries
-     and once a command, so both stay off; access point mode (the firmware needs other commands);
+     and once a command, so both stay off;
      the regulatory power limits (`SET_RATE_TX_POWER` is dropped, the limits in the calibration
      data apply).
-     After the suspend tests the USB gadget did not come back in three of four tests (mtu3 "clks of
-     sts1 are not stable" in one of them), and mtu3 refuses to suspend while the gadget is connected.
+     mtu3 refuses to suspend while the gadget is connected (-16), so the suspend tests switch it off
+     and on again; that works. In run 106 the phone was reset around a suspend test that also
+     re-armed the hardware watchdog by hand; five suspends in a row without that (three of them
+     "platform", one after a crash of the firmware) were clean, with the gauge's I2C warning gone.
      Upstream candidate: `pinctrl-mt6878` lacks `drive_set`/`drive_get`, so it refuses
      `drive-strength`.
      Upstream candidate: the error code of a missing firmware file ends up as capability bits
