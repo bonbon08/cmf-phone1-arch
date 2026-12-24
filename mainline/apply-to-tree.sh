@@ -535,7 +535,7 @@ replace(f"{W}/mt792x_core.c",
         "static const struct ieee80211_iface_limit if_limits_chanctx_mcc[] = {\n",
         "static const struct ieee80211_iface_limit if_limits_soc[] = {\n"
         "\t{\n"
-        "\t\t.max = 1,\n"
+        "\t\t.max = 2,\n"
         "\t\t.types = BIT(NL80211_IFTYPE_STATION)\n"
         "\t},\n"
         "\t{\n"

@@ -308,7 +308,9 @@ The firmware's own power saving stays off because it lost packets in tests.
 
 As a hotspot the firmware sends the beacons itself; the driver hands it their contents. It drops
 frames for a station it is still setting up, so the driver waits for its answer before it lets the
-association be confirmed. Tested with one client; not through NetworkManager yet.
+association be confirmed. Tested with one client. It can run beside a connection to a Wi-Fi
+network, on the same channel; `tetris-hotspot` sets that up through NetworkManager (tested with a
+simulated client).
 
 Bluetooth has a small driver of its own, `mainline/drivers/bluetooth/btmt6878.c`, because mainline's
 MediaTek drivers only know chips on USB, SDIO or a serial line. Here the core shares memory with

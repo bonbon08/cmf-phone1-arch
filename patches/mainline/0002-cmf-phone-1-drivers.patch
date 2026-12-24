@@ -8507,7 +8507,7 @@ index 9efc251cb..600ea7696 100644
  
  	struct work_struct init_work;
 diff --git a/drivers/net/wireless/mediatek/mt76/mt792x_core.c b/drivers/net/wireless/mediatek/mt76/mt792x_core.c
-index 0ad33f74c..7e27a287b 100644
+index 0ad33f74c..8eb23c98e 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt792x_core.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt792x_core.c
 @@ -29,6 +29,27 @@ static const struct ieee80211_iface_combination if_comb[] = {
@@ -8516,7 +8516,7 @@ index 0ad33f74c..7e27a287b 100644
  
 +static const struct ieee80211_iface_limit if_limits_soc[] = {
 +	{
-+		.max = 1,
++		.max = 2,
 +		.types = BIT(NL80211_IFTYPE_STATION)
 +	},
 +	{

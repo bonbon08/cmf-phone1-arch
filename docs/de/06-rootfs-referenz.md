@@ -193,6 +193,7 @@ genaue Ablauf eines Starts zeigt `systemd-analyze critical-chain` auf dem Telefo
 | `tetris-android-start-modem` | sh | Startet die Modem-CPU über `ccci_mdinit` |
 | `tetris-wlan-on` | sh | Schaltet das WLAN ein, sobald die Kalibrierung fertig ist |
 | `tetris-wlan-nvram` | sh | Mainline-Kernel: Holt die WLAN-Kalibrierdatei und startet den Treiber neu |
+| `tetris-hotspot` | sh | `on [Name [Passwort]]`, `off`, `status`: WLAN-Hotspot über NetworkManager, der die Verbindung teilt; nur mit dem Mainline-Kernel getestet |
 | `tetris-bt-addr` | sh | Mainline-Kernel: Übergibt dem Controller die Bluetooth-Adresse aus `nvdata` |
 | `tetris-bt-start` | sh | Startet die Bluetooth-Brücke. Die Geräteadresse kommt aus `nvdata` (`APCFG/APRDEB/BT_Addr`) |
 
