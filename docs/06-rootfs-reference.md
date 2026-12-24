@@ -105,6 +105,7 @@ prefix `tetris-` belong to this project.
 | `tetris-boot-success` | reports a successful start to the bootloader (retry counter in `misc`) | `tetris-phosh` | `graphical.target` |
 | `tetris-gpu-clean-shutdown` | clears the GPU crash marker on a clean shutdown | `tetris-phosh` | `multi-user.target` |
 | `tetris-wlan` | switches on the Wi-Fi chip after `conninfra` has calibrated | `tetris-phosh` | `multi-user.target` |
+| `tetris-wlan-nvram` | mainline kernel only, first start: copies the radio's calibration from `nvdata` for the Wi-Fi driver | `nvdata`, before `NetworkManager` | `multi-user.target` |
 | `tetris-bt-bridge` | connects `/dev/stpbt` to `/dev/vhci` for BlueZ | `tetris-wlan`, before `bluetooth` | `multi-user.target` |
 | `tetris-modem` | starts the AT bridge `tetris-mdtty-bridge` after the container | `tetris-android` | `multi-user.target` |
 | `tetris-sensors` | D-Bus service `net.hadess.SensorProxy` (SCP sensor hub) | – | `multi-user.target` |
@@ -188,6 +189,7 @@ start can be shown on the phone with `systemd-analyze critical-chain`.
 | `tetris-android-start-hals` | sh | starts the HALs in the container and waits for them |
 | `tetris-android-start-modem` | sh | starts the modem CPU via `ccci_mdinit` |
 | `tetris-wlan-on` | sh | switches Wi-Fi on once the calibration is finished |
+| `tetris-wlan-nvram` | sh | mainline kernel: fetches the Wi-Fi calibration file and starts the driver again |
 | `tetris-bt-start` | sh | starts the Bluetooth bridge. The device address comes from `nvdata` (`APCFG/APRDEB/BT_Addr`) |
 
 ### Hardware helpers

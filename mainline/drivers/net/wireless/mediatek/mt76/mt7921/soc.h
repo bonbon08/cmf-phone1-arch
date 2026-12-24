@@ -42,7 +42,12 @@ struct mt7921_soc {
 	struct mt7921_soc_bss bss[MT792x_MAX_INTERFACES];
 	struct mt7921_soc_sta sta[MT792x_WTBL_SIZE];
 
-	const struct firmware *nvram;	/* only while the firmware starts */
+	const struct firmware *nvram;
+	struct reset_control *rst;	/* the core's power and boot ROM */
+	int irq;
+	bool core_on;
+
+	struct delayed_work scan_timeout;
 
 	struct sk_buff_head ba_events;
 	struct work_struct ba_work;
@@ -57,6 +62,7 @@ int mt7921_soc_mcu_send_message(struct mt76_dev *mdev, struct sk_buff *skb,
 				int cmd, int *seq);
 bool mt7921_soc_mcu_rx_event(struct mt7921_soc *soc, struct sk_buff *skb);
 void mt7921_soc_ba_work(struct work_struct *work);
+void mt7921_soc_scan_timeout(struct work_struct *work);
 
 void mt7921_soc_nvram_load(struct mt792x_dev *dev);
 int mt7921_soc_nvram_send(struct mt792x_dev *dev);

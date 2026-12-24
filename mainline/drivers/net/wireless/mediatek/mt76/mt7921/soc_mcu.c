@@ -14,6 +14,8 @@
 #include "../mt76_connac2_mac.h"
 #include "mcu.h"
 
+#define MT_SOC_SCAN_TIMEOUT		(20 * HZ)
+
 /* commands without a name in the common code */
 #define CE_CMD(_id)			(__MCU_CMD_FIELD_CE | FIELD_PREP(__MCU_CMD_FIELD_ID, _id))
 #define CE_CMD_KEY			CE_CMD(0x07)
@@ -1017,6 +1019,10 @@ int mt7921_soc_mcu_send_message(struct mt76_dev *mdev, struct sk_buff *skb,
 		}
 		mdev->mcu.timeout = 5 * HZ;	/* the calibration takes the longest */
 
+		if (cmd == MCU_CE_CMD(START_HW_SCAN))
+			mod_delayed_work(mdev->wq, &mt7921_soc(mdev)->scan_timeout,
+					 MT_SOC_SCAN_TIMEOUT);
+
 		return mt76_tx_queue_skb_raw(&mt7921_soc(mdev)->dev,
 					     mdev->q_mcu[MT_MCUQ_WM], skb, 0);
 	}
@@ -1024,6 +1030,22 @@ int mt7921_soc_mcu_send_message(struct mt76_dev *mdev, struct sk_buff *skb,
 	dev_kfree_skb(skb);
 
 	return ret ?: mt7921_soc_answer(mdev, cmd, seq);
+}
+
+/*
+ * The end of a scan is an event, no command waits for it. Without this a firmware that crashed
+ * during a scan would go unnoticed, and mac80211 would not start another one.
+ */
+void mt7921_soc_scan_timeout(struct work_struct *work)
+{
+	struct mt7921_soc *soc = container_of(work, struct mt7921_soc, scan_timeout.work);
+	struct mt792x_dev *dev = &soc->dev;
+
+	if (!test_bit(MT76_HW_SCANNING, &dev->mphy.state))
+		return;
+
+	dev_err(dev->mt76.dev, "scan does not end, starting the firmware again\n");
+	mt792x_reset(&dev->mt76);
 }
 
 static void mt7921_soc_ch_grant(struct mt792x_dev *dev, const struct ce_ch_grant *grant)
@@ -1103,6 +1125,9 @@ bool mt7921_soc_mcu_rx_event(struct mt7921_soc *soc, struct sk_buff *skb)
 		skb_queue_tail(&soc->ba_events, skb);
 		queue_work(soc->dev.mt76.wq, &soc->ba_work);
 		return true;
+	case MCU_EVENT_SCAN_DONE:
+		cancel_delayed_work(&soc->scan_timeout);
+		return false;
 	case MCU_EVENT_DBG_MSG:
 		/* it dumps its registers every minute, whatever log level it is told */
 		if (soc->dev.fw_debug)

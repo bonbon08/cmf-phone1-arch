@@ -106,6 +106,7 @@ Ordnungsbeziehungen. Alle Dienste mit `tetris-` gehören zu diesem Projekt.
 | `tetris-boot-success` | Meldet dem Bootloader den erfolgreichen Start (Retry-Zähler in `misc`) | `tetris-phosh` | `graphical.target` |
 | `tetris-gpu-clean-shutdown` | Löscht beim sauberen Herunterfahren den Crash-Marker der GPU | `tetris-phosh` | `multi-user.target` |
 | `tetris-wlan` | Schaltet den WLAN-Chip ein, nachdem `conninfra` kalibriert hat | `tetris-phosh` | `multi-user.target` |
+| `tetris-wlan-nvram` | Nur Mainline-Kernel, erster Start: Kopiert die Kalibrierung des Funkteils von `nvdata` für den WLAN-Treiber | `nvdata`, vor `NetworkManager` | `multi-user.target` |
 | `tetris-bt-bridge` | Verbindet `/dev/stpbt` mit `/dev/vhci` für BlueZ | `tetris-wlan`, vor `bluetooth` | `multi-user.target` |
 | `tetris-modem` | Startet die AT-Brücke `tetris-mdtty-bridge` nach dem Container | `tetris-android` | `multi-user.target` |
 | `tetris-sensors` | D-Bus-Dienst `net.hadess.SensorProxy` (SCP-Sensor-Hub) | – | `multi-user.target` |
@@ -189,6 +190,7 @@ genaue Ablauf eines Starts zeigt `systemd-analyze critical-chain` auf dem Telefo
 | `tetris-android-start-hals` | sh | Startet die HALs im Container, wartet auf sie |
 | `tetris-android-start-modem` | sh | Startet die Modem-CPU über `ccci_mdinit` |
 | `tetris-wlan-on` | sh | Schaltet das WLAN ein, sobald die Kalibrierung fertig ist |
+| `tetris-wlan-nvram` | sh | Mainline-Kernel: Holt die WLAN-Kalibrierdatei und startet den Treiber neu |
 | `tetris-bt-start` | sh | Startet die Bluetooth-Brücke. Die Geräteadresse kommt aus `nvdata` (`APCFG/APRDEB/BT_Addr`) |
 
 ### Hardware-Helfer

@@ -17,6 +17,7 @@
 #include <dt-bindings/clock/mediatek,mt6878-clk.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/power/mediatek,mt6878-power.h>
+#include <dt-bindings/reset/mediatek,mt6878-consys.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/phy/phy.h>
@@ -214,7 +215,7 @@
 
 		/* clock controllers (drivers/clk/mediatek/clk-mt6878-*.c) */
 		topckgen: clock-controller@10000000 {
-			compatible = "mediatek,mt6878-topckgen";
+			compatible = "mediatek,mt6878-topckgen", "syscon";
 			reg = <0 0x10000000 0 0x1000>;
 			#clock-cells = <1>;
 		};
@@ -670,6 +671,8 @@
 			compatible = "mediatek,mt6878-consys";
 			reg = <0 0x18000000 0 0x700000>;
 			power-domains = <&spm MT6878_POWER_DOMAIN_CONN>;
+			mediatek,topckgen = <&topckgen>;
+			#reset-cells = <1>;
 			#address-cells = <2>;
 			#size-cells = <2>;
 			ranges;
@@ -677,9 +680,11 @@
 
 			/* an MT7921 core; it reaches only the memory the bootloader opened for it */
 			consys_wifi: wifi@18000000 {
-				compatible = "mediatek,mt6878-wifi";
+				compatible = "mediatek,mt6878-wmac";
 				reg = <0 0x18000000 0 0x700000>;
 				interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>;
+				resets = <&consys MT6878_CONSYS_RST_WIFI>;
+				reset-names = "consys";
 			};
 		};
 

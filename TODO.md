@@ -242,24 +242,33 @@ by `initramfs/init` right before the vendor module it replaces.
      Open: SuperTuxKart dies with SIGSEGV when it is terminated (both times; cause unknown).
      Not tested: Vulkan (panvk, needs a newer libdisplay-info), load over several minutes, GPU
      temperature (sensor 23 is left out).
-  7. ~~Wi-Fi~~ **works as a station since 24 Dec (runs 100-102)**: mainline's `mt7921` with a
-     platform part (`mt7921/soc.c`, `soc_mcu.c`, `soc_nvram.c`). The test module
-     `mainline/test/boot73/connsys` still switches the radio on and starts its processor.
+  7. ~~Wi-Fi~~ **works as a station since 24 Dec (runs 100-106)**: mainline's `mt7921` with a
+     platform part (`mt7921/soc.c`, `soc_mcu.c`, `soc_nvram.c`) on top of
+     `drivers/soc/mediatek/mt6878-consys.c`, which switches the radio subsystem on while a core
+     is in use and offers a reset line per core (Bluetooth can hook in there). Both have bindings.
      The firmware knows only the older "CE" commands, so the driver translates; it shares out
      the channel time and negotiates the aggregation itself, and cannot switch the RX header
      translation per station. Before the start the boot ROM calibrates the radio with the
-     factory's data (0.9 s); without that no 5 GHz network was found.
-     Tested (run 101): 2.4 GHz with WPA2 through NetworkManager, 1 GB download at 5.3 MB/s (vendor
+     factory's data (0.9 s); `tetris-wlan-nvram` fetches them from `nvdata` on the first start.
+     Tested: 2.4 GHz with WPA2 through NetworkManager, 1 GB download at 5.3 MB/s (vendor
      system at the same place: 3.5 MB/s in one short test), 1000 pings beside and after it without
-     a loss, the phone's own MAC address, scans with 24-28 networks on both bands. Reconnecting takes about 0.5 s
-     (run 100).
-     Not tested: a connection on 5 GHz (no such network at hand), WPA3, open networks.
-     Next: a real driver for the radio subsystem in place of the test module (with bindings, both
-     nodes have none yet), restart after a firmware crash (`mt7921_soc_reset` is empty), power
-     saving of the subsystem and suspend, access point mode (the firmware needs other commands),
+     a loss, the phone's own MAC address. Restart after a firmware crash (processor held in
+     reset): noticed when the next scan does not end (20 s) or a command gets no answer, then it
+     reconnects. Unloading in the middle of that. Suspend with `pm_test` "devices" and
+     "platform" (all devices, power domain off, no real sleep): connected again about 2 s after the
+     resume. The service was run by hand on a system without the file.
+     5 GHz: networks are found, fewer in the first scan after a start; with
+     `wireless-regdb` and a country set the first scan finds some as well (now in the package list).
+     Not tested: a connection on 5 GHz (no such network at hand), WPA3, open networks, real
+     sleep, the service at a normal boot.
+     Next: `runtime-pm` together with `deep-sleep` (debugfs) lost all pings in one of three tries
+     and once a command, so both stay off; access point mode (the firmware needs other commands);
      the regulatory power limits (`SET_RATE_TX_POWER` is dropped, the limits in the calibration
-     data apply), `wireless-regdb` on the phone, and the calibration file for a normal
-     installation (now only the test initramfs copies it from `nvdata`).
+     data apply).
+     After the suspend tests the USB gadget did not come back in three of four tests (mtu3 "clks of
+     sts1 are not stable" in one of them), and mtu3 refuses to suspend while the gadget is connected.
+     Upstream candidate: `pinctrl-mt6878` lacks `drive_set`/`drive_get`, so it refuses
+     `drive-strength`.
      Upstream candidate: the error code of a missing firmware file ends up as capability bits
      (`mt792x_core.c`).
   8. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags

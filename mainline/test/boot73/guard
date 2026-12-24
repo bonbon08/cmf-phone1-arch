@@ -25,4 +25,7 @@ echo "" > /sys/kernel/config/usb_gadget/g1/UDC
 echo 11201000.usb > /sys/bus/platform/drivers/mtu3/unbind
 "$D/mmio" 0x1c00a020 0
 sync
+# a driver that hangs can block the reboot for good: stop feeding the watchdogs (killed, they stay
+# armed), so that they reset the phone then
+pkill -9 -x watchdog
 "$D/reboot-mode" bootloader

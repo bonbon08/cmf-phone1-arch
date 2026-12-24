@@ -35,6 +35,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c \
          drivers/pmdomain/mediatek/mt6878-pm-domains.h \
          drivers/input/keyboard/mtk-pmic-keys.c \
+         drivers/soc/mediatek/mt6878-consys.c \
          drivers/net/wireless/mediatek/mt76/mt7921/soc.c \
          drivers/net/wireless/mediatek/mt76/mt7921/soc.h \
          drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c \
@@ -42,6 +43,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          include/linux/regulator/mt6369-regulator.h \
          include/dt-bindings/clock/mediatek,mt6878-clk.h \
          include/dt-bindings/power/mediatek,mt6878-power.h \
+         include/dt-bindings/reset/mediatek,mt6878-consys.h \
          include/dt-bindings/iio/adc/mediatek,mt6375-adc.h \
          Documentation/devicetree/bindings/input/richtek,rt6010-haptic.yaml \
          Documentation/devicetree/bindings/leds/ti,lm3644.yaml \
@@ -49,6 +51,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          Documentation/devicetree/bindings/regulator/mediatek,mt6369-regulator.yaml \
          Documentation/devicetree/bindings/thermal/mediatek,mt6878-lvts.yaml \
          Documentation/devicetree/bindings/power/mediatek,mt6878-gpufreq.yaml \
+         Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6878-consys.yaml \
          Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml; do
     install -Dm644 "$M/$f" "$T/$f"
 done
@@ -399,6 +402,27 @@ insert("drivers/phy/mediatek/phy-mtk-xsphy.c",
        "\t\t\t   P2D_RG_XCVRSEL | P2D_RG_TERMSEL);\n",
        after=True)
 
+kconfig("drivers/soc/mediatek", "MTK_DEVAPC", "MTK_MT6878_CONSYS", '''\
+\ttristate "MediaTek MT6878 radio subsystem"
+\tdepends on ARCH_MEDIATEK || COMPILE_TEST
+\tdepends on HAVE_ARM_SMCCC && OF
+\tselect MFD_SYSCON
+\tselect RESET_CONTROLLER
+\thelp
+\t  Say Y or M for the subsystem with the Wi-Fi, Bluetooth, GNSS and
+\t  FM cores of the MT6878 (Dimensity 7300). This driver switches it
+\t  and its radio chip on; the cores have drivers of their own.
+
+\t  To compile this driver as a module, choose M here: the module
+\t  will be called mt6878-consys.
+''')
+make("drivers/soc/mediatek", "obj-$(CONFIG_MTK_DEVAPC) += mtk-devapc.o",
+     "obj-$(CONFIG_MTK_MT6878_CONSYS) += mt6878-consys.o")
+
+# without these the driver refuses drive-strength in the device tree
+insert("drivers/pinctrl/mediatek/pinctrl-mt6878.c", "\t.adv_drive_get = mtk_pinconf_adv_drive_get,\n",
+       "\t.drive_set = mtk_pinconf_drive_set_rev1,\n\t.drive_get = mtk_pinconf_drive_get_rev1,\n")
+
 # mt7921: the same Wi-Fi core inside the SoC (mt7921/soc.c, part of mt7921e as the SoC front end
 # of mt7915e is). Its firmware is in memory already, the rings are laid out as on the MT7902
 W = "drivers/net/wireless/mediatek/mt76"
@@ -459,7 +483,7 @@ insert(f"{W}/mt792x.h", "\tbool skip_wpdma_reinit:1;\n",
 replace(f"{W}/mt792x_dma.c",
         "\t} else if (is_mt7902(&dev->mt76)) {\n\t\t/* rx ring */",
         "\t} else if (is_mt7902(&dev->mt76) || dev->is_soc) {\n\t\t/* rx ring */")
-# no runtime power management yet: the CONNSYS side of the sleep is missing
+# runtime power management can be switched on in debugfs; from the start on it is not reliable yet
 replace(f"{W}/mt7921/init.c", "\t    !is_mt7902(&dev->mt76)) {\n", "\t    !is_mt7902(&dev->mt76) && !dev->is_soc) {\n")
 replace(f"{W}/mt7921/init.c",
         "\tret = mt7921_mcu_set_eeprom(dev);\n\tif (ret)\n\t\tgoto out;\n",
@@ -469,6 +493,13 @@ replace(f"{W}/mt7921/init.c",
         "\t\tif (ret)\n"
         "\t\t\tgoto out;\n"
         "\t}\n")
+insert("Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml",
+       "      - mediatek,mt7628-wmac\n", "      - mediatek,mt6878-wmac\n")
+# the parent resets the core, before the DMA is set up again
+replace(f"{W}/mt792x_dma.c",
+        "int mt792x_wfsys_reset(struct mt792x_dev *dev)\n{\n",
+        "int mt792x_wfsys_reset(struct mt792x_dev *dev)\n{\n"
+        "\tif (dev->is_soc)\n\t\treturn 0;\t/* done already, through its reset line */\n\n")
 # the error code of request_firmware() ended up as capability bits
 replace(f"{W}/mt792x_core.c",
         "\twiphy->max_scan_ie_len = MT76_CONNAC_SCAN_IE_LEN;\n",

@@ -310,9 +310,15 @@ Befehle von mt76. Und die Kalibrierdaten des Funkteils kommen von der Partition 
 Handys: Der Treiber lädt die Datei `APCFG/APRDEB/WIFI` von dort als Firmware
 `mediatek/mt6878_wifi_nvram.bin` (`soc_nvram.c`; darin steht auch die MAC-Adresse). Ohne sie läuft
 WLAN unkalibriert und findet keine 5-GHz-Netze. Die Datei gehört zu genau einem Handy und liegt
-deshalb nicht in diesem Repository; das Test-Initramfs kopiert sie in das RAM-Overlay.
-Eingeschaltet wird der Funkteil noch vom Testmodul `mainline/test/boot73/connsys`. Hotspot-Betrieb,
-Standby und das Wiederanlaufen nach einem Firmware-Absturz fehlen.
+deshalb nicht in diesem Repository; der Dienst `tetris-wlan-nvram` holt sie beim ersten Start mit
+einem Mainline-Kernel (das Test-Initramfs kopiert sie in das RAM-Overlay).
+
+Der Funkteil um den Kern herum hat einen eigenen Treiber, `drivers/soc/mediatek/mt6878-consys.c`. Er
+schaltet Strombereich, Spannungen und Takte ein, solange eine der Funkarten benutzt wird, und gibt
+jedem Kern eine Reset-Leitung, die dessen Boot-ROM startet. Damit startet der WLAN-Treiber die
+Firmware nach einem Absturz neu und schaltet den Kern im Standby ab (getestet mit `pm_test`, nicht
+mit echtem Schlaf). Hotspot-Betrieb fehlt, und das Stromsparen der Firmware bleibt aus, weil es in
+Tests Pakete verloren hat.
 
 Die GPU läuft mit Mainlines `panthor`: Ihre Firmware (GPUEB) schaltet Strom und
 Takt, unser Baum ergänzt den MT6878 in den zwei Treibern, die mit ihr reden. Mesa unterstützt die

@@ -297,9 +297,15 @@ knows only MediaTek's older command set, so `soc_mcu.c` translates mt76's comman
 calibration data come from the phone's `nvdata` partition: the driver loads the file
 `APCFG/APRDEB/WIFI` from there as firmware `mediatek/mt6878_wifi_nvram.bin` (`soc_nvram.c`; it also
 holds the MAC address). Without it Wi-Fi runs uncalibrated and finds no 5 GHz networks. The file
-belongs to one phone, so it is not in this repository; the test initramfs copies it into the RAM
-overlay. The radio is still switched on by the test module `mainline/test/boot73/connsys`. Access
-point mode, suspend and recovery after a firmware crash are missing.
+belongs to one phone, so it is not in this repository; the service `tetris-wlan-nvram` fetches it
+on the first start with a mainline kernel (the test initramfs copies it into the RAM overlay).
+
+The radio subsystem around the core has its own driver, `drivers/soc/mediatek/mt6878-consys.c`. It
+switches power, supplies and clocks on while one of the radios is in use, and gives each core a
+reset line that starts its boot ROM. The Wi-Fi driver uses that to start the firmware again after a
+crash, and to switch the core off during suspend (tested with `pm_test`, not with real sleep).
+Access point mode is missing, and the firmware's own power saving stays off because it lost
+packets in tests.
 
 The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
 power and clocks, our tree adds the MT6878 to the two drivers that talk to it. Mesa supports the
