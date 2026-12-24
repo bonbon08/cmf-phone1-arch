@@ -136,6 +136,13 @@ boot_arch() {
     mkdir -p $nr/usr/local/lib/tetris73 $un/sysinit.target.wants $nr/usr/lib/modules
     cp /bin/memwrite /bin/mmio /bin/reboot-mode /guard $nr/usr/local/lib/tetris73/
     cp -r /lib/modules/$(uname -r) $nr/usr/lib/modules/
+    # the factory's calibration of the radio, for the Wi-Fi driver (into the overlay only)
+    nv=$(part nvdata); mkdir -p /nvdata $nr/usr/lib/firmware/mediatek
+    if [ -n "$nv" ] && mount -t ext4 -o ro,noload "$nv" /nvdata; then
+        cp /nvdata/APCFG/APRDEB/WIFI $nr/usr/lib/firmware/mediatek/mt6878_wifi_nvram.bin ||
+            log "arch: no Wi-Fi calibration data"
+        umount /nvdata
+    fi
     printf '[Unit]\nDefaultDependencies=no\n[Service]\nExecStart=/usr/local/lib/tetris73/guard\n' > $un/tetris73-guard.service
     ln -s ../tetris73-guard.service $un/sysinit.target.wants/
     log "arch: switch_root, overlay on $dev"

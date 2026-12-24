@@ -13,6 +13,7 @@
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of_address.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
@@ -566,8 +567,10 @@ static int connsys_probe(struct platform_device *pdev)
 	if (!connsys_radio_on(c)) {
 		connsys_clocks(c);
 		connsys_fw_version(c);
-		if (wifi)
-			connsys_wifi_start(c);
+		if (wifi && !connsys_wifi_start(c)) {
+			ret = devm_of_platform_populate(c->dev);
+			dev_info(c->dev, "children: %pe\n", ERR_PTR(ret));
+		}
 	}
 	return 0;
 
@@ -583,6 +586,7 @@ static void connsys_remove(struct platform_device *pdev)
 	struct connsys *c = platform_get_drvdata(pdev);
 	int ret;
 
+	devm_of_platform_depopulate(c->dev);
 	connsys_wifi_stop(c);
 	writel(readl(c->base + CFG_ON_ADIE_CTL) & ~BIT(0), c->base + CFG_ON_ADIE_CTL);
 	ret = pm_runtime_put_sync(c->dev);

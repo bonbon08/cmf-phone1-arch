@@ -85,6 +85,15 @@
 		};
 
 		/*
+		 * The memory the Wi-Fi core may access, as the bootloader reserves and opens it
+		 * (mblock-*-wifi-reserve-memory_dma), but mapped: bounce buffers need that.
+		 */
+		wifi_dma_mem: wifi-dma@86b00000 {
+			compatible = "restricted-dma-pool";
+			reg = <0 0x86b00000 0 0x1400000>;
+		};
+
+		/*
 		 * Copy of the chip's efuse data. Reading the efuses themselves hangs the bus
 		 * (firmware only), the bootloader hands the data over in its own device tree;
 		 * the boot shim puts it into the last page of the framebuffer's reservation,
@@ -245,6 +254,10 @@
 	vcn33-1-supply = <&mt6369_vcn33_1>;
 	vcn33-2-supply = <&mt6369_vcn33_2>;
 	status = "okay";
+};
+
+&consys_wifi {
+	memory-region = <&wifi_dma_mem>;
 };
 
 &pio {

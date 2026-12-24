@@ -242,17 +242,26 @@ by `initramfs/init` right before the vendor module it replaces.
      Open: SuperTuxKart dies with SIGSEGV when it is terminated (both times; cause unknown).
      Not tested: Vulkan (panvk, needs a newer libdisplay-info), load over several minutes, GPU
      temperature (sensor 23 is left out).
-  7. Wi-Fi, **the Wi-Fi processor runs since 24 Dec (run 98)**, no Wi-Fi interface yet. The radio
-     subsystem switches on and off (`mt6878-pm-domains.h`, supplies and pins in the device tree),
-     both chips identify (0x02050401; MT6631, 0x66318b01) and are set up, and the Wi-Fi processor
-     reports ready after 188 ms, as fast as on the vendor kernel; six starts out of six, on and
-     off again each time. The bootloader loads its firmware from `connsys_wifi` into reserved
-     memory, so there is no download. All in the test module `mainline/test/boot73/connsys`,
-     which leaves out the subsystem's own sleep mode. The Wi-Fi core ("soc7_0", chip ID 7961) has
-     almost the MT7921's register map, shifted by 0x400000. Next: a bus part for mainline's
-     `mt7921` (rings, interrupts, start command 0x42 instead of the download, maybe the
-     calibration with the NVRAM data before it). Not known yet: whether the firmware
-     understands the MT7921's command set.
+  7. ~~Wi-Fi~~ **works as a station since 24 Dec (runs 100-102)**: mainline's `mt7921` with a
+     platform part (`mt7921/soc.c`, `soc_mcu.c`, `soc_nvram.c`). The test module
+     `mainline/test/boot73/connsys` still switches the radio on and starts its processor.
+     The firmware knows only the older "CE" commands, so the driver translates; it shares out
+     the channel time and negotiates the aggregation itself, and cannot switch the RX header
+     translation per station. Before the start the boot ROM calibrates the radio with the
+     factory's data (0.9 s); without that no 5 GHz network was found.
+     Tested (run 101): 2.4 GHz with WPA2 through NetworkManager, 1 GB download at 5.3 MB/s (vendor
+     system at the same place: 3.5 MB/s in one short test), 1000 pings beside and after it without
+     a loss, the phone's own MAC address, scans with 24-28 networks on both bands. Reconnecting takes about 0.5 s
+     (run 100).
+     Not tested: a connection on 5 GHz (no such network at hand), WPA3, open networks.
+     Next: a real driver for the radio subsystem in place of the test module (with bindings, both
+     nodes have none yet), restart after a firmware crash (`mt7921_soc_reset` is empty), power
+     saving of the subsystem and suspend, access point mode (the firmware needs other commands),
+     the regulatory power limits (`SET_RATE_TX_POWER` is dropped, the limits in the calibration
+     data apply), `wireless-regdb` on the phone, and the calibration file for a normal
+     installation (now only the test initramfs copies it from `nvdata`).
+     Upstream candidate: the error code of a missing firmware file ends up as capability bits
+     (`mt792x_core.c`).
   8. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.

@@ -287,9 +287,21 @@ bugs in mainline's `mt6363-regulator` (`mainline/drivers/regulator/mt6363-regula
 mainline/test/build-boot73.sh`): the storage is only read, all changes stay in RAM. The
 Nothing shell comes up too, software-rendered on the bootloader's framebuffer. CPU
 clocks (`mediatek-cpufreq-hw`), 23 temperature sensors (`mt6878-lvts.c`, read-only: the firmware
-runs them) and the power and volume keys work too. Writing to UFS is not tested; the display path,
-Wi-Fi and modem are still missing; for Wi-Fi, the radio already powers on and its processor starts
-(test module `mainline/test/boot73/connsys`), the network driver does not exist yet. The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
+runs them) and the power and volume keys work too. Writing to UFS is not tested; the display path
+and modem are still missing.
+
+Wi-Fi works as a station (tested on 2.4 GHz with WPA2) with mainline's `mt7921`, which gets a
+platform part in `mt7921/soc*.c`. The core is the MT7921's, but on the SoC's bus, and three things
+differ. The bootloader has already loaded the firmware, the driver only starts it. That firmware
+knows only MediaTek's older command set, so `soc_mcu.c` translates mt76's commands. And the radio's
+calibration data come from the phone's `nvdata` partition: the driver loads the file
+`APCFG/APRDEB/WIFI` from there as firmware `mediatek/mt6878_wifi_nvram.bin` (`soc_nvram.c`; it also
+holds the MAC address). Without it Wi-Fi runs uncalibrated and finds no 5 GHz networks. The file
+belongs to one phone, so it is not in this repository; the test initramfs copies it into the RAM
+overlay. The radio is still switched on by the test module `mainline/test/boot73/connsys`. Access
+point mode, suspend and recovery after a firmware crash are missing.
+
+The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
 power and clocks, our tree adds the MT6878 to the two drivers that talk to it. Mesa supports the
 Mali-G615 from 26.3 on. simpledrm copies the GPU's frames with the CPU, so `apply-to-tree.sh` adds
 a cache sync there; without it parts of old frames can show.

@@ -35,6 +35,10 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c \
          drivers/pmdomain/mediatek/mt6878-pm-domains.h \
          drivers/input/keyboard/mtk-pmic-keys.c \
+         drivers/net/wireless/mediatek/mt76/mt7921/soc.c \
+         drivers/net/wireless/mediatek/mt76/mt7921/soc.h \
+         drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c \
+         drivers/net/wireless/mediatek/mt76/mt7921/soc_nvram.c \
          include/linux/regulator/mt6369-regulator.h \
          include/dt-bindings/clock/mediatek,mt6878-clk.h \
          include/dt-bindings/power/mediatek,mt6878-power.h \
@@ -394,6 +398,105 @@ insert("drivers/phy/mediatek/phy-mtk-xsphy.c",
        "\t\t\t   P2D_RG_DATAIN | P2D_RG_DMPULLDOWN | P2D_RG_DPPULLDOWN |\n"
        "\t\t\t   P2D_RG_XCVRSEL | P2D_RG_TERMSEL);\n",
        after=True)
+
+# mt7921: the same Wi-Fi core inside the SoC (mt7921/soc.c, part of mt7921e as the SoC front end
+# of mt7915e is). Its firmware is in memory already, the rings are laid out as on the MT7902
+W = "drivers/net/wireless/mediatek/mt76"
+def replace(path, old, new):
+    p = T / path
+    s = p.read_text()
+    assert s.count(old) == 1, (path, old)
+    p.write_text(s.replace(old, new))
+
+insert(f"{W}/mt7921/Kconfig", "config MT7921S\n",
+       "config MT7921_SOC\n"
+       "\tbool \"MT7921 Wi-Fi core in MediaTek phone SoCs\"\n"
+       "\tdepends on MT7921E && OF\n"
+       "\tdepends on ARCH_MEDIATEK || COMPILE_TEST\n"
+       "\tselect DMA_RESTRICTED_POOL\n"
+       "\thelp\n"
+       "\t  This adds support for the MT7921 core that is part of phone SoCs\n"
+       "\t  such as the MT6878 (Dimensity 7300). The bootloader loads its\n"
+       "\t  firmware.\n\n")
+replace(f"{W}/mt7921/Makefile", "mt7921e-y := pci.o pci_mac.o pci_mcu.o\n",
+        "mt7921e-y := pci.o pci_mac.o pci_mcu.o\n"
+        "mt7921e-$(CONFIG_MT7921_SOC) += soc.o soc_mcu.o soc_nvram.o\n")
+insert(f"{W}/mt7921/mt7921.h", "int mt7921_run_firmware(struct mt792x_dev *dev);\n",
+       "int mt7921_mcu_firmware_started(struct mt792x_dev *dev, const char *fw_name);\n"
+       "extern struct platform_driver mt7921_soc_driver;\n", after=True)
+replace(f"{W}/mt7921/mcu.c",
+        "int mt7921_run_firmware(struct mt792x_dev *dev)\n{\n\tint err;\n\n"
+        "\terr = mt792x_load_firmware(dev);\n\tif (err)\n\t\treturn err;\n\n"
+        "\terr = mt7921_mcu_get_nic_capability(&dev->phy);\n\tif (err)\n\t\treturn err;\n\n"
+        "\terr = mt7921_load_clc(dev, mt792x_ram_name(dev));\n",
+        "/* fw_name: the file with the power tables, NULL if there is none */\n"
+        "int mt7921_mcu_firmware_started(struct mt792x_dev *dev, const char *fw_name)\n{\n\tint err;\n\n"
+        "\terr = mt7921_mcu_get_nic_capability(&dev->phy);\n\tif (err)\n\t\treturn err;\n\n"
+        "\terr = mt7921_load_clc(dev, fw_name);\n")
+replace(f"{W}/mt7921/mcu.c", "EXPORT_SYMBOL_GPL(mt7921_run_firmware);\n",
+        "EXPORT_SYMBOL_GPL(mt7921_mcu_firmware_started);\n\n"
+        "int mt7921_run_firmware(struct mt792x_dev *dev)\n{\n\tint err;\n\n"
+        "\terr = mt792x_load_firmware(dev);\n\tif (err)\n\t\treturn err;\n\n"
+        "\treturn mt7921_mcu_firmware_started(dev, mt792x_ram_name(dev));\n}\n"
+        "EXPORT_SYMBOL_GPL(mt7921_run_firmware);\n")
+replace(f"{W}/mt7921/mcu.c", "\tif (!mt7921_regd_clc_supported(dev))\n\t\treturn 0;\n\n\tif (mt76_is_mmio",
+        "\tif (!fw_name || !mt7921_regd_clc_supported(dev))\n\t\treturn 0;\n\n\tif (mt76_is_mmio")
+replace(f"{W}/mt7921/pci.c", "module_pci_driver(mt7921_pci_driver);\n",
+        "static int __init mt7921e_init(void)\n{\n\tint ret;\n\n"
+        "\tret = pci_register_driver(&mt7921_pci_driver);\n"
+        "\tif (ret || !IS_ENABLED(CONFIG_MT7921_SOC))\n\t\treturn ret;\n\n"
+        "\tret = platform_driver_register(&mt7921_soc_driver);\n"
+        "\tif (ret)\n\t\tpci_unregister_driver(&mt7921_pci_driver);\n\n\treturn ret;\n}\n\n"
+        "static void __exit mt7921e_exit(void)\n{\n"
+        "\tif (IS_ENABLED(CONFIG_MT7921_SOC))\n"
+        "\t\tplatform_driver_unregister(&mt7921_soc_driver);\n"
+        "\tpci_unregister_driver(&mt7921_pci_driver);\n}\n\n"
+        "module_init(mt7921e_init);\nmodule_exit(mt7921e_exit);\n")
+insert(f"{W}/mt7921/pci.c", "#include <linux/pci.h>\n", "#include <linux/platform_device.h>\n", after=True)
+insert(f"{W}/mt76_connac_mcu.h", "\tMCU_CMD_WA_PARAM = 0xc4,\n", "\tMCU_CMD_FW_IMAGE_START = 0x42,\n")
+insert(f"{W}/mt792x.h", "\tbool skip_wpdma_reinit:1;\n",
+       "\tbool is_soc:1;\t\t/* part of a phone SoC, not a card */\n", after=True)
+replace(f"{W}/mt792x_dma.c",
+        "\t} else if (is_mt7902(&dev->mt76)) {\n\t\t/* rx ring */",
+        "\t} else if (is_mt7902(&dev->mt76) || dev->is_soc) {\n\t\t/* rx ring */")
+# no runtime power management yet: the CONNSYS side of the sleep is missing
+replace(f"{W}/mt7921/init.c", "\t    !is_mt7902(&dev->mt76)) {\n", "\t    !is_mt7902(&dev->mt76) && !dev->is_soc) {\n")
+replace(f"{W}/mt7921/init.c",
+        "\tret = mt7921_mcu_set_eeprom(dev);\n\tif (ret)\n\t\tgoto out;\n",
+        "\t/* the data of a phone's radio is not in an efuse, the driver has sent it already */\n"
+        "\tif (!dev->is_soc) {\n"
+        "\t\tret = mt7921_mcu_set_eeprom(dev);\n"
+        "\t\tif (ret)\n"
+        "\t\t\tgoto out;\n"
+        "\t}\n")
+# the error code of request_firmware() ended up as capability bits
+replace(f"{W}/mt792x_core.c",
+        "\twiphy->max_scan_ie_len = MT76_CONNAC_SCAN_IE_LEN;\n",
+        "\t/* the firmware of the phones needs other commands for access points and Wi-Fi Direct */\n"
+        "\tif (dev->is_soc) {\n"
+        "\t\twiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);\n"
+        "\t\twiphy->iface_combinations = NULL;\n"
+        "\t\twiphy->n_iface_combinations = 0;\n"
+        "\t}\n"
+        "\n"
+        "\twiphy->max_scan_ie_len = MT76_CONNAC_SCAN_IE_LEN;\n")
+replace(f"{W}/mt7921/init.c",
+        "\t/* enable hardware rx header translation */\n"
+        "\tmt76_set(dev, MT_MDP_DCR0, MT_MDP_DCR0_RX_HDR_TRANS_EN);\n",
+        "\t/* enable hardware rx header translation; the SoC firmware cannot switch it per station */\n"
+        "\tif (dev->is_soc)\n"
+        "\t\tmt76_clear(dev, MT_MDP_DCR0, MT_MDP_DCR0_RX_HDR_TRANS_EN);\n"
+        "\telse\n"
+        "\t\tmt76_set(dev, MT_MDP_DCR0, MT_MDP_DCR0_RX_HDR_TRANS_EN);\n")
+replace(f"{W}/mt792x_core.c",
+        "\tieee80211_hw_set(hw, SUPPORTS_RX_DECAP_OFFLOAD);\n",
+        "\tif (!dev->is_soc)\n"
+        "\t\tieee80211_hw_set(hw, SUPPORTS_RX_DECAP_OFFLOAD);\n")
+replace(f"{W}/mt792x_core.c",
+        "\tret = request_firmware(&fw, fw_wm, dev);\n\tif (ret)\n\t\treturn ret;\n\n"
+        "\tif (!fw || !fw->data || fw->size < sizeof(*hdr)) {\n\t\tdev_err(dev, \"Invalid firmware\\n\");\n\t\tgoto out;",
+        "\tret = request_firmware(&fw, fw_wm, dev);\n\tif (ret)\n\t\treturn 0;\n\n"
+        "\tif (!fw || !fw->data || fw->size < sizeof(*hdr)) {\n\t\tdev_err(dev, \"Invalid firmware\\n\");\n\t\tgoto out;")
 
 insert("MAINTAINERS", "RICOH R5C592 MEMORYSTICK DRIVER\n",
        "RICHTEK RT6010 HAPTIC DRIVER\n"
