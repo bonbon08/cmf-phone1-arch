@@ -20,11 +20,14 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/usb/typec/tcpm/tcpci_mt6375.c \
          drivers/power/supply/mt6375-charger.c \
          drivers/power/supply/mt6375-gauge.c \
+         drivers/power/supply/sc8541-charger.c \
          drivers/iio/adc/mt6375-adc.c \
+         drivers/iio/adc/mt6375-auxadc.c \
          drivers/clk/mediatek/clk-mt6878-apmixedsys.c \
          drivers/clk/mediatek/clk-mt6878-topckgen.c \
          drivers/clk/mediatek/clk-mt6878-vlpckgen.c \
          drivers/clk/mediatek/clk-mt6878-peri.c \
+         drivers/clk/mediatek/clk-mt6878-mm.c \
          drivers/clk/mediatek/clk-mt6685.c \
          drivers/pinctrl/mediatek/pinctrl-mtk-mt6878.h \
          drivers/spmi/spmi-mtk-pmif.c \
@@ -39,6 +42,8 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/pmdomain/mediatek/mt6878-pm-domains.h \
          drivers/input/keyboard/mtk-pmic-keys.c \
          drivers/soc/mediatek/mt6878-consys.c \
+         drivers/soc/mediatek/mt6878-mmsys.h \
+         drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c \
          drivers/bluetooth/btmt6878.c \
          drivers/net/wireless/mediatek/mt76/mt7921/soc.c \
          drivers/net/wireless/mediatek/mt76/mt7921/soc.h \
@@ -56,6 +61,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          include/dt-bindings/power/mediatek,mt6878-power.h \
          include/dt-bindings/reset/mediatek,mt6878-consys.h \
          include/dt-bindings/iio/adc/mediatek,mt6375-adc.h \
+         include/dt-bindings/iio/adc/mediatek,mt6375-auxadc.h \
          Documentation/devicetree/bindings/input/richtek,rt6010-haptic.yaml \
          Documentation/devicetree/bindings/leds/ti,lm3644.yaml \
          Documentation/devicetree/bindings/mfd/mediatek,mt6685.yaml \
@@ -67,7 +73,9 @@ for f in drivers/input/misc/rt6010-haptic.c \
          Documentation/devicetree/bindings/net/bluetooth/mediatek,mt6878-bluetooth.yaml \
          Documentation/devicetree/bindings/sound/mediatek,mt6878-afe.yaml \
          Documentation/devicetree/bindings/sound/mediatek,mt6878-sound.yaml \
-         Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml; do
+         Documentation/devicetree/bindings/display/panel/samsung,s6e8fc3x02.yaml \
+         Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml \
+         Documentation/devicetree/bindings/power/supply/southchip,sc8541.yaml; do
     install -Dm644 "$M/$f" "$T/$f"
 done
 for f in "$M"/dts/*.dts "$M"/dts/*.dtsi; do
@@ -186,10 +194,22 @@ config BATTERY_MT6375
 
 \t  To compile this driver as a module, choose M here: the module
 \t  will be called mt6375-gauge.
+
+config CHARGER_SC8541
+\ttristate "Southchip SC8541 charge pump"
+\tdepends on I2C
+\tselect REGMAP_I2C
+\thelp
+\t  Say Y or M for the Southchip SC8541 2:1 / 4:1 switched-capacitor
+\t  charge pump (telemetry and hardware-protected fast charging).
+
+\t  To compile this driver as a module, choose M here: the module
+\t  will be called sc8541-charger.
 ''')
 make("drivers/power/supply", "obj-$(CONFIG_CHARGER_MT6370)\t+= mt6370-charger.o",
      "obj-$(CONFIG_CHARGER_MT6375)\t+= mt6375-charger.o\n"
-     "obj-$(CONFIG_BATTERY_MT6375)\t+= mt6375-gauge.o")
+     "obj-$(CONFIG_BATTERY_MT6375)\t+= mt6375-gauge.o\n"
+     "obj-$(CONFIG_CHARGER_SC8541)\t+= sc8541-charger.o")
 
 kconfig("drivers/iio/adc", "MEDIATEK_MT6370_ADC", "MEDIATEK_MT6375_ADC", '''\
 \ttristate "MediaTek MT6375 ADC"
@@ -200,9 +220,20 @@ kconfig("drivers/iio/adc", "MEDIATEK_MT6370_ADC", "MEDIATEK_MT6375_ADC", '''\
 
 \t  To compile this driver as a module, choose M here: the module
 \t  will be called mt6375-adc.
+
+config MEDIATEK_MT6375_AUXADC
+\ttristate "MediaTek MT6375 housekeeping AUXADC"
+\tdepends on MFD_MT6375
+\thelp
+\t  Say Y or M for the housekeeping AUXADC of the MediaTek MT6375
+\t  SubPMIC (BATSNS, BATON battery NTC thermistor, VREF).
+
+\t  To compile this driver as a module, choose M here: the module
+\t  will be called mt6375-auxadc.
 ''')
 make("drivers/iio/adc", "obj-$(CONFIG_MEDIATEK_MT6370_ADC) += mt6370-adc.o",
-     "obj-$(CONFIG_MEDIATEK_MT6375_ADC) += mt6375-adc.o")
+     "obj-$(CONFIG_MEDIATEK_MT6375_ADC) += mt6375-adc.o\n"
+     "obj-$(CONFIG_MEDIATEK_MT6375_AUXADC) += mt6375-auxadc.o")
 
 # MT6878 clock drivers (generated from the vendor driver by mainline/tools/gen-mt6878-clk.py)
 kconfig("drivers/clk/mediatek", "COMMON_CLK_MT7622", "COMMON_CLK_MT6878",
@@ -746,4 +777,8 @@ insert("MAINTAINERS", "RICOH R5C592 MEMORYSTICK DRIVER\n",
        "F:\tDocumentation/devicetree/bindings/input/richtek,rt6010-haptic.yaml\n"
        "F:\tdrivers/input/misc/rt6010-haptic.c\n\n")
 PY
+# larger edits of existing files, on top of the ones above
+for p in "$M"/tree-patches/*.patch; do
+    patch -d "$T" -p1 -s --no-backup-if-mismatch < "$p"
+done
 echo "applied to $T"
