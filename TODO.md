@@ -8,10 +8,9 @@ add what you find.
 
 | What | How to test | Code |
 |---|---|---|
-| Touch and double-tap on mainline 7.3 | in a test boot: type on the lock screen, switch the screen off with the key, double-tap it, type again | `mainline/drivers/input/touchscreen/focaltech-ft3519.c` (panel follower) |
 | USB host on mainline 7.3 | a test boot (`mainline/test/boot73/run-test.sh`) with a USB stick or keyboard on an OTG adapter plugged in while it runs; its log (`out/boot73-log-<n>.txt`, "usb host" lines and dmesg) should show the device | `mainline/dts/mt6878-nothing-tetris.dts` (`&ssusb`), mtu3 changes in `mainline/apply-to-tree.sh` |
 | USB keyboard over an OTG adapter | plug it in; `cat /sys/class/usb_role/*/role` should say `host`, `journalctl -b \| grep tetris-usb-role` shows "host (Type-C stack)" | `rootfs/overlay/usr/local/bin/tetris-usb-role` |
-| Double-tap to wake (FT3519 port) | `sudo python3 mainline/test/gesture-test.py` on the phone, then double-tap the dark screen; touch must work after waking | `mainline/drivers/input/touchscreen/focaltech-ft3519.c` |
+| Double-tap to wake on the vendor kernel | flash the current modules first (the port pairs the taps itself since 1 Jan; the old one waits for a code the chip never sent). `sudo python3 mainline/test/gesture-test.py` on the phone, then double-tap the dark screen | `mainline/drivers/input/touchscreen/focaltech-ft3519.c` |
 | Torch tile in the control centre | Nothing shell → swipe down → "Taschenlampe" | Nothing_Wayland `shell/nothing_de/control.py` |
 | Fingerprint after a reboot | unlock with the finger after the next boots; if not: `sudo tetris-fp list`, `ls /dev/goodix_fp` (see docs/09, Fingerprint). Cause on 4 Dec: the phone still ran the old `tetris-fp-hal` without the TEE wait; deployed on 4 Dec | `rootfs/overlay/usr/local/bin/tetris-fp-hal` |
 | Upper case on the lock screen | ⇧ key on the lock screen keyboard (tap: next letter, twice: caps lock); hot-installed into the old nothing-de 0.1.0 on the phone, active after a reboot | Nothing_Wayland branch `lockscreen-shift` (PR open) |
@@ -416,7 +415,9 @@ by `initramfs/init` right before the vendor module it replaces.
      About 10 IOMMU faults at the start of the driver (runs 148, 149) are the bootloader's picture, which
      is still read until the reset; harmless.
      The touch follows the panel since 1 Jan (run 150): gesture mode with the screen off, or sleep mode
-     without double-tap, and awake again with the screen, also after a sleep. No finger on it yet.
+     without double-tap, and awake again with the screen, also after a sleep. Typing and double-tap to wake work
+     (owner, run 152). The chip reports each tap as a single one (0x27), never the double-tap (0x24)
+     the driver waited for (147 taps in run 151), so the driver pairs them: within 500 ms and 200 pixels.
      Not tested: hours of use, sleep current.
      Open, in this order:
      - the GCE's clock has no driver (on since the bootloader), and the GCE is only a syscon node.
