@@ -208,6 +208,26 @@ index 000000000..0238dcff0
 +        };
 +    };
 +...
+diff --git a/Documentation/devicetree/bindings/iommu/mediatek,iommu.yaml b/Documentation/devicetree/bindings/iommu/mediatek,iommu.yaml
+index 79c573c47..da6641c91 100644
+--- a/Documentation/devicetree/bindings/iommu/mediatek,iommu.yaml
++++ b/Documentation/devicetree/bindings/iommu/mediatek,iommu.yaml
+@@ -74,6 +74,7 @@ properties:
+           - mediatek,mt2712-m4u  # generation two
+           - mediatek,mt6779-m4u  # generation two
+           - mediatek,mt6795-m4u  # generation two
++          - mediatek,mt6878-iommu-mm         # generation two
+           - mediatek,mt6893-iommu-mm         # generation two
+           - mediatek,mt8167-m4u  # generation two
+           - mediatek,mt8173-m4u  # generation two
+@@ -136,6 +137,7 @@ properties:
+       dt-binding/memory/mt2712-larb-port.h for mt2712,
+       dt-binding/memory/mt6779-larb-port.h for mt6779,
+       dt-binding/memory/mt6795-larb-port.h for mt6795,
++      dt-binding/memory/mediatek,mt6878-memory-port.h for mt6878,
+       dt-binding/memory/mediatek,mt6893-memory-port.h for mt6893,
+       dt-binding/memory/mt8167-larb-port.h for mt8167,
+       dt-binding/memory/mt8173-larb-port.h for mt8173,
 diff --git a/Documentation/devicetree/bindings/leds/ti,lm3644.yaml b/Documentation/devicetree/bindings/leds/ti,lm3644.yaml
 new file mode 100644
 index 000000000..f614084b3
@@ -329,6 +349,88 @@ index ab5b780cb..272c2273e 100644
        - mediatek,mt8196-gpueb-mbox
  
    reg:
+diff --git a/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-common.yaml b/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-common.yaml
+index 0762e0ff6..4f2700fb8 100644
+--- a/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-common.yaml
++++ b/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-common.yaml
+@@ -16,7 +16,7 @@ description: |
+   MediaTek SMI have two generations of HW architecture, here is the list
+   which generation the SoCs use:
+   generation 1: mt2701 and mt7623.
+-  generation 2: mt2712, mt6779, mt8167, mt8173, mt8183, mt8186, mt8188, mt8192 and mt8195.
++  generation 2: mt2712, mt6779, mt6878, mt8167, mt8173, mt8183, mt8186, mt8188, mt8192 and mt8195.
+ 
+   There's slight differences between the two SMI, for generation 2, the
+   register which control the iommu port is at each larb's register base. But
+@@ -33,6 +33,7 @@ properties:
+           - mediatek,mt2712-smi-common
+           - mediatek,mt6779-smi-common
+           - mediatek,mt6795-smi-common
++          - mediatek,mt6878-smi-common
+           - mediatek,mt6893-smi-common
+           - mediatek,mt8167-smi-common
+           - mediatek,mt8173-smi-common
+@@ -155,6 +156,7 @@ allOf:
+           enum:
+             - mediatek,mt2712-smi-common
+             - mediatek,mt6795-smi-common
++            - mediatek,mt6878-smi-common
+             - mediatek,mt8167-smi-common
+             - mediatek,mt8173-smi-common
+ 
+diff --git a/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-larb.yaml b/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-larb.yaml
+index 2e7fac4b5..2f0f85e83 100644
+--- a/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-larb.yaml
++++ b/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-larb.yaml
+@@ -21,6 +21,7 @@ properties:
+           - mediatek,mt2712-smi-larb
+           - mediatek,mt6779-smi-larb
+           - mediatek,mt6795-smi-larb
++          - mediatek,mt6878-smi-larb
+           - mediatek,mt6893-smi-larb
+           - mediatek,mt8167-smi-larb
+           - mediatek,mt8173-smi-larb
+@@ -63,6 +64,11 @@ properties:
+     $ref: /schemas/types.yaml#/definitions/phandle
+     description: a phandle to the smi_common node.
+ 
++  mediatek,gce:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description: a phandle to the global command engine (GCE), through which
++      the firmware enables the iommu for the ports of this larb.
++
+   mediatek,larb-id:
+     $ref: /schemas/types.yaml#/definitions/uint32
+     minimum: 0
+@@ -117,6 +123,7 @@ allOf:
+               - mediatek,mt2701-smi-larb
+               - mediatek,mt2712-smi-larb
+               - mediatek,mt6779-smi-larb
++              - mediatek,mt6878-smi-larb
+               - mediatek,mt8186-smi-larb
+               - mediatek,mt8188-smi-larb
+               - mediatek,mt8192-smi-larb
+@@ -126,6 +133,20 @@ allOf:
+       required:
+         - mediatek,larb-id
+ 
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: mediatek,mt6878-smi-larb
++
++    then:
++      required:
++        - mediatek,gce
++
++    else:
++      properties:
++        mediatek,gce: false
++
+ additionalProperties: false
+ 
+ examples:
 diff --git a/Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml b/Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml
 new file mode 100644
 index 000000000..246aafc90
@@ -2076,6 +2178,49 @@ index 000000000..0eb9b7a80
 +#define MT6375_ADC_SBU1		14
 +#define MT6375_ADC_SBU2		15
 +#define MT6375_ADC_MAX		16
++
++#endif
+diff --git a/include/dt-bindings/memory/mediatek,mt6878-memory-port.h b/include/dt-bindings/memory/mediatek,mt6878-memory-port.h
+new file mode 100644
+index 000000000..65081d04c
+--- /dev/null
++++ b/include/dt-bindings/memory/mediatek,mt6878-memory-port.h
+@@ -0,0 +1,37 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
++#ifndef _DT_BINDINGS_MEMORY_MEDIATEK_MT6878_MEMORY_PORT_H_
++#define _DT_BINDINGS_MEMORY_MEDIATEK_MT6878_MEMORY_PORT_H_
++
++#include <dt-bindings/memory/mtk-memory-port.h>
++
++/*
++ * The hardware numbers of the larbs have gaps and go beyond MTK_LARB_NR_MAX, so they are
++ * renumbered here. Only the larbs of the display and of the command engines so far.
++ */
++#define SMI_L0_ID		0
++#define SMI_L1_ID		1
++/* hardware larb 41: the command engines (GCE), which have no SMI larb of their own */
++#define SMI_L41_ID		21
++
++/* larb 0 */
++#define M4U_L0_P0_DISP_POSTMASK0	MTK_M4U_ID(SMI_L0_ID, 0)
++#define M4U_L0_P1_DISP_OVL0_2L_HDR	MTK_M4U_ID(SMI_L0_ID, 1)
++#define M4U_L0_P2_DISP_OVL0_2L_RDMA0	MTK_M4U_ID(SMI_L0_ID, 2)
++#define M4U_L0_P3_DISP_OVL2_2L_HDR	MTK_M4U_ID(SMI_L0_ID, 3)
++#define M4U_L0_P4_DISP_OVL2_2L_RDMA0	MTK_M4U_ID(SMI_L0_ID, 4)
++#define M4U_L0_P5_DISP_UFBC_WDMA0	MTK_M4U_ID(SMI_L0_ID, 5)
++#define M4U_L0_P6_DISP_FAKE0		MTK_M4U_ID(SMI_L0_ID, 6)
++
++/* larb 1 */
++#define M4U_L1_P0_DISP_OVL1_2L_HDR	MTK_M4U_ID(SMI_L1_ID, 0)
++#define M4U_L1_P1_DISP_OVL1_2L_RDMA0	MTK_M4U_ID(SMI_L1_ID, 1)
++#define M4U_L1_P2_DISP_OVL3_2L_HDR	MTK_M4U_ID(SMI_L1_ID, 2)
++#define M4U_L1_P3_DISP_OVL3_2L_RDMA0	MTK_M4U_ID(SMI_L1_ID, 3)
++#define M4U_L1_P4_DISP_WDMA1		MTK_M4U_ID(SMI_L1_ID, 4)
++#define M4U_L1_P5_DISP_FAKE1		MTK_M4U_ID(SMI_L1_ID, 5)
++
++/* command engines */
++#define M4U_L41_P0_GCE_D		MTK_M4U_ID(SMI_L41_ID, 0)
++#define M4U_L41_P1_GCE_M		MTK_M4U_ID(SMI_L41_ID, 1)
 +
 +#endif
 diff --git a/include/dt-bindings/power/mediatek,mt6878-power.h b/include/dt-bindings/power/mediatek,mt6878-power.h
