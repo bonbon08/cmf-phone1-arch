@@ -141,10 +141,11 @@
  #include <drm/drm_print.h>
  
  #include "mtk_crtc.h"
-@@ -46,6 +47,36 @@
+@@ -46,6 +47,37 @@
  #define DSC_BYPASS				BIT(4)
  #define DSC_UFOE_SEL				BIT(16)
  
++#define DSC_SW_RESET				BIT(8)
 +#define DSC_PT_MEM_EN				BIT(7)
 +#define DSC_V1_2				BIT(14)
 +#define DISP_REG_DSC_SPR			0x0014
@@ -178,7 +179,7 @@
  #define DISP_REG_OD_EN				0x0000
  #define DISP_REG_OD_CFG				0x0020
  #define OD_RELAYMODE				BIT(0)
-@@ -202,6 +233,85 @@
+@@ -202,6 +234,89 @@ static void mtk_dsc_config(struct device *dev, unsigned int w,
  			   DISP_REG_DSC_CON, DSC_DUAL_INOUT);
  }
  
@@ -199,6 +200,10 @@
 +	int i;
 +
 +	writel(DSC_FORCE_COMMIT | DSC_BYPASS_SHADOW, regs + DISP_REG_DSC_SHADOW_CTRL);
++
++	/* start without leftovers of a frame that was cut off; the vendor does so after each one */
++	writel(DSC_SW_RESET, regs + DISP_REG_DSC_CON);
++	writel(0, regs + DISP_REG_DSC_CON);
 +
 +	writel(DSC_PT_MEM_EN | DSC_UFOE_SEL | (v1_2 ? DSC_V1_2 : 0), regs + DISP_REG_DSC_CON);
 +	writel(0, regs + DISP_REG_DSC_SPR);
@@ -264,7 +269,7 @@
  static void mtk_dsc_start(struct device *dev)
  {
  	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
-@@ -312,6 +422,7 @@
+@@ -312,6 +427,7 @@ static const struct mtk_ddp_comp_funcs ddp_dsc = {
  	.clk_enable = mtk_ddp_clk_enable,
  	.clk_disable = mtk_ddp_clk_disable,
  	.config = mtk_dsc_config,
@@ -272,7 +277,7 @@
  	.start = mtk_dsc_start,
  	.stop = mtk_dsc_stop,
  };
-@@ -320,6 +431,7 @@
+@@ -320,6 +436,7 @@ static const struct mtk_ddp_comp_funcs ddp_dsi = {
  	.start = mtk_dsi_ddp_start,
  	.stop = mtk_dsi_ddp_stop,
  	.encoder_index = mtk_dsi_encoder_index,

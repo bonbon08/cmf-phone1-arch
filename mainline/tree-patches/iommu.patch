@@ -1,0 +1,479 @@
+--- a/Documentation/devicetree/bindings/iommu/mediatek,iommu.yaml
++++ b/Documentation/devicetree/bindings/iommu/mediatek,iommu.yaml
+@@ -74,6 +74,7 @@ properties:
+           - mediatek,mt2712-m4u  # generation two
+           - mediatek,mt6779-m4u  # generation two
+           - mediatek,mt6795-m4u  # generation two
++          - mediatek,mt6878-iommu-mm         # generation two
+           - mediatek,mt6893-iommu-mm         # generation two
+           - mediatek,mt8167-m4u  # generation two
+           - mediatek,mt8173-m4u  # generation two
+@@ -136,6 +137,7 @@ properties:
+       dt-binding/memory/mt2712-larb-port.h for mt2712,
+       dt-binding/memory/mt6779-larb-port.h for mt6779,
+       dt-binding/memory/mt6795-larb-port.h for mt6795,
++      dt-binding/memory/mediatek,mt6878-memory-port.h for mt6878,
+       dt-binding/memory/mediatek,mt6893-memory-port.h for mt6893,
+       dt-binding/memory/mt8167-larb-port.h for mt8167,
+       dt-binding/memory/mt8173-larb-port.h for mt8173,
+--- a/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-common.yaml
++++ b/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-common.yaml
+@@ -16,7 +16,7 @@ description: |
+   MediaTek SMI have two generations of HW architecture, here is the list
+   which generation the SoCs use:
+   generation 1: mt2701 and mt7623.
+-  generation 2: mt2712, mt6779, mt8167, mt8173, mt8183, mt8186, mt8188, mt8192 and mt8195.
++  generation 2: mt2712, mt6779, mt6878, mt8167, mt8173, mt8183, mt8186, mt8188, mt8192 and mt8195.
+ 
+   There's slight differences between the two SMI, for generation 2, the
+   register which control the iommu port is at each larb's register base. But
+@@ -33,6 +33,7 @@ properties:
+           - mediatek,mt2712-smi-common
+           - mediatek,mt6779-smi-common
+           - mediatek,mt6795-smi-common
++          - mediatek,mt6878-smi-common
+           - mediatek,mt6893-smi-common
+           - mediatek,mt8167-smi-common
+           - mediatek,mt8173-smi-common
+@@ -155,6 +156,7 @@ allOf:
+           enum:
+             - mediatek,mt2712-smi-common
+             - mediatek,mt6795-smi-common
++            - mediatek,mt6878-smi-common
+             - mediatek,mt8167-smi-common
+             - mediatek,mt8173-smi-common
+ 
+--- a/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-larb.yaml
++++ b/Documentation/devicetree/bindings/memory-controllers/mediatek,smi-larb.yaml
+@@ -21,6 +21,7 @@ properties:
+           - mediatek,mt2712-smi-larb
+           - mediatek,mt6779-smi-larb
+           - mediatek,mt6795-smi-larb
++          - mediatek,mt6878-smi-larb
+           - mediatek,mt6893-smi-larb
+           - mediatek,mt8167-smi-larb
+           - mediatek,mt8173-smi-larb
+@@ -63,6 +64,11 @@ properties:
+     $ref: /schemas/types.yaml#/definitions/phandle
+     description: a phandle to the smi_common node.
+ 
++  mediatek,gce:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description: a phandle to the global command engine (GCE), through which
++      the firmware enables the iommu for the ports of this larb.
++
+   mediatek,larb-id:
+     $ref: /schemas/types.yaml#/definitions/uint32
+     minimum: 0
+@@ -117,6 +123,7 @@ allOf:
+               - mediatek,mt2701-smi-larb
+               - mediatek,mt2712-smi-larb
+               - mediatek,mt6779-smi-larb
++              - mediatek,mt6878-smi-larb
+               - mediatek,mt8186-smi-larb
+               - mediatek,mt8188-smi-larb
+               - mediatek,mt8192-smi-larb
+@@ -126,6 +133,20 @@ allOf:
+       required:
+         - mediatek,larb-id
+ 
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: mediatek,mt6878-smi-larb
++
++    then:
++      required:
++        - mediatek,gce
++
++    else:
++      properties:
++        mediatek,gce: false
++
+ additionalProperties: false
+ 
+ examples:
+--- a/drivers/iommu/mtk_iommu.c
++++ b/drivers/iommu/mtk_iommu.c
+@@ -149,6 +149,22 @@
+ #define INT_ID_PORT_WIDTH_6		BIT(19)
+ #define CFG_IFA_MASTER_IN_ATF		BIT(20)
+ #define DL_WITH_MULTI_LARB		BIT(21)
++/* The command engines are wired to the IOMMU without a SMI larb */
++#define GCE_WITHOUT_LARB		BIT(22)
++/*
++ * A hypervisor in the firmware may keep the page table the hardware uses. It follows the one set
++ * here, but only looks at a range again when it is told to.
++ */
++#define HYP_PGTABLE			BIT(23)
++
++/* The firmware has a bank of its own, which has to be set up before its masters use it */
++#define SEC_BANK_INIT			BIT(24)
++/* MTK_SIP_KERNEL_IOMMU_CONTROL: type[31:24] id[23:16] bank[15:8] command[7:0] */
++#define MTK_IOMMU_ATF_SEC_BANK_INIT	(4 << 8 | 0)
++
++#define MTK_HYP_PMM_GET_HYPMMU_TYPE2_EN	0xbb00ffa4
++#define MTK_HYP_PMM_HYPMMU_TYPE2_INV	0xbb00ffa7
++#define MTK_GCE_LARBID			21
+ 
+ #define MTK_IOMMU_HAS_FLAG_MASK(pdata, _x, mask)	\
+ 				((((pdata)->flags) & (mask)) == (_x))
+@@ -169,6 +185,7 @@ enum mtk_iommu_plat {
+ 	M4U_MT2712,
+ 	M4U_MT6779,
+ 	M4U_MT6795,
++	M4U_MT6878,
+ 	M4U_MT8167,
+ 	M4U_MT8173,
+ 	M4U_MT8183,
+@@ -287,6 +304,7 @@ struct mtk_iommu_domain {
+ 
+ 	struct mtk_iommu_bank_data	*bank;
+ 	struct iommu_domain		domain;
++	bool				hyp_pgtable; /* HYP_PGTABLE, and the firmware does it */
+ 
+ 	struct mutex			mutex; /* Protect "data" in this structure */
+ };
+@@ -387,6 +405,35 @@ static struct mtk_iommu_domain *to_mtk_domain(struct iommu_domain *dom)
+ 	return container_of(dom, struct mtk_iommu_domain, domain);
+ }
+ 
++static bool mtk_iommu_hyp_pgtable_enabled(void)
++{
++	struct arm_smccc_res res;
++
++	arm_smccc_smc(MTK_HYP_PMM_GET_HYPMMU_TYPE2_EN, 0, 0, 0, 0, 0, 0, 0, &res);
++
++	return res.a0 == 1;
++}
++
++/* Independent of the power of the IOMMU; has to come before the TLB flush */
++static int mtk_iommu_hyp_sync(struct mtk_iommu_domain *dom, unsigned long iova, size_t size)
++{
++	struct arm_smccc_res res;
++
++	if (!dom->hyp_pgtable)
++		return 0;
++
++	/* the third argument is the number of the page table, there is one */
++	arm_smccc_smc(MTK_HYP_PMM_HYPMMU_TYPE2_INV, MTK_IOMMU_TLB_ADDR(iova),
++		      MTK_IOMMU_TLB_ADDR(iova + size - 1), 0, 0, 0, 0, 0, &res);
++	if (res.a0) {
++		pr_err_ratelimited("mtk-iommu: the hypervisor did not take 0x%lx + 0x%zx: %ld\n",
++				   iova, size, (long)res.a0);
++		return -EIO;
++	}
++
++	return 0;
++}
++
+ static void mtk_iommu_tlb_flush_all(struct mtk_iommu_data *data)
+ {
+ 	/* Tlb flush all always is in bank0. */
+@@ -662,6 +709,7 @@ static int mtk_iommu_domain_finalise(struct mtk_iommu_domain *dom,
+ 	if (share_dom) {
+ 		dom->iop = share_dom->iop;
+ 		dom->cfg = share_dom->cfg;
++		dom->hyp_pgtable = share_dom->hyp_pgtable;
+ 		dom->domain.pgsize_bitmap = share_dom->domain.pgsize_bitmap;
+ 		goto update_iova_region;
+ 	}
+@@ -689,6 +737,8 @@ static int mtk_iommu_domain_finalise(struct mtk_iommu_domain *dom,
+ 		return -ENOMEM;
+ 	}
+ 
++	dom->hyp_pgtable = MTK_IOMMU_HAS_FLAG(data->plat_data, HYP_PGTABLE) &&
++			   mtk_iommu_hyp_pgtable_enabled();
+ 	data->share_dom = dom;
+ 
+ update_iova_region:
+@@ -836,8 +886,12 @@ static void mtk_iommu_flush_iotlb_all(struct iommu_domain *domain)
+ {
+ 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
+ 
+-	if (dom->bank)
++	if (dom->bank) {
++		mtk_iommu_hyp_sync(dom, domain->geometry.aperture_start,
++				   domain->geometry.aperture_end -
++				   domain->geometry.aperture_start + 1);
+ 		mtk_iommu_tlb_flush_all(dom->bank->parent_data);
++	}
+ }
+ 
+ static void mtk_iommu_iotlb_sync(struct iommu_domain *domain,
+@@ -846,6 +900,7 @@ static void mtk_iommu_iotlb_sync(struct iommu_domain *domain,
+ 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
+ 	size_t length = gather->end - gather->start + 1;
+ 
++	mtk_iommu_hyp_sync(dom, gather->start, length);
+ 	mtk_iommu_tlb_flush_range_sync(gather->start, length, dom->bank);
+ }
+ 
+@@ -853,6 +908,11 @@ static int mtk_iommu_sync_map(struct iommu_domain *domain, unsigned long iova,
+ 			      size_t size)
+ {
+ 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
++	int ret;
++
++	ret = mtk_iommu_hyp_sync(dom, iova, size);
++	if (ret)
++		return ret;
+ 
+ 	mtk_iommu_tlb_flush_range_sync(iova, size, dom->bank);
+ 	return 0;
+@@ -873,6 +933,17 @@ static phys_addr_t mtk_iommu_iova_to_phys(struct iommu_domain *domain,
+ 	return pa;
+ }
+ 
++/* What a consumer needs on: its larb or, without one, the SMI common (and so the IOMMU) */
++static struct device *mtk_iommu_get_supplier(struct mtk_iommu_data *data, unsigned int larbid)
++{
++	struct device *larbdev = data->larb_imu[larbid].dev;
++
++	if (!larbdev && larbid == MTK_GCE_LARBID &&
++	    MTK_IOMMU_HAS_FLAG(data->plat_data, GCE_WITHOUT_LARB))
++		return data->smicomm_dev;
++	return larbdev;
++}
++
+ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
+ {
+ 	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
+@@ -910,7 +981,7 @@ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
+ 	}
+ 
+ 	for_each_set_bit(larbid, &larbid_msk, 32) {
+-		larbdev = data->larb_imu[larbid].dev;
++		larbdev = mtk_iommu_get_supplier(data, larbid);
+ 		if (!larbdev)
+ 			return ERR_PTR(-EINVAL);
+ 
+@@ -926,7 +997,7 @@ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
+ 
+ link_remove:
+ 	for_each_set_bit(i, &larbid_msk, larbid) {
+-		larbdev = data->larb_imu[i].dev;
++		larbdev = mtk_iommu_get_supplier(data, i);
+ 		device_link_remove(dev, larbdev);
+ 	}
+ 
+@@ -951,7 +1022,7 @@ static void mtk_iommu_release_device(struct device *dev)
+ 	}
+ 
+ 	for_each_set_bit(larbid, &larbid_msk, 32) {
+-		larbdev = data->larb_imu[larbid].dev;
++		larbdev = mtk_iommu_get_supplier(data, larbid);
+ 		device_link_remove(dev, larbdev);
+ 	}
+ }
+@@ -1152,6 +1223,15 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int ban
+ 			 upper_32_bits(data->protect_base);
+ 	writel_relaxed(regval, bankx->base + REG_MMU_IVRP_PADDR);
+ 
++	if (MTK_IOMMU_HAS_FLAG(data->plat_data, SEC_BANK_INIT)) {
++		struct arm_smccc_res res;
++
++		arm_smccc_smc(MTK_SIP_KERNEL_IOMMU_CONTROL, MTK_IOMMU_ATF_SEC_BANK_INIT,
++			      0, 0, 0, 0, 0, 0, &res);
++		if (res.a0)
++			dev_warn(data->dev, "no secure bank: %ld\n", (long)res.a0);
++	}
++
+ 	if (devm_request_irq(bankx->parent_dev, bankx->irq, mtk_iommu_isr, 0,
+ 			     dev_name(bankx->parent_dev), (void *)bankx)) {
+ 		writel_relaxed(0, bankx->base + REG_MMU_PT_BASE_ADDR);
+@@ -1627,6 +1707,25 @@ static const struct mtk_iommu_plat_data mt6893_data = {
+ 			    {0, 14, 16}, {0, 13, 18, 17}},
+ };
+ 
++static const u32 mt6878_larb_region_msk[MT8192_MULTI_REGION_NR_MAX][MTK_LARB_NR_MAX] = {
++	[0] = {~0, ~0, [21] = ~0},	/* Region0: the display's larbs 0/1, the GCEs (21) */
++};
++
++static const struct mtk_iommu_plat_data mt6878_data = {
++	.m4u_plat	= M4U_MT6878,
++	.flags		= HAS_SUB_COMM_3BITS | OUT_ORDER_WR_EN | IOVA_34_EN |
++			  PGTABLE_PA_35_EN | MTK_IOMMU_TYPE_MM | GCE_WITHOUT_LARB |
++			  HYP_PGTABLE | SEC_BANK_INIT,
++	.inv_sel_reg	= REG_MMU_INV_SEL_GEN2,
++	.banks_num	= 1,
++	.banks_enable	= {true},
++	.iova_region	= mt8192_multi_dom,
++	.iova_region_nr	= ARRAY_SIZE(mt8192_multi_dom),
++	.iova_region_larb_msk = mt6878_larb_region_msk,
++	/* only the masters that have a driver */
++	.larbid_remap	= {{0}, {1}, {21, 21}},
++};
++
+ static const struct mtk_iommu_plat_data mt8167_data = {
+ 	.m4u_plat     = M4U_MT8167,
+ 	.flags        = RESET_AXI | HAS_LEGACY_IVRP_PADDR | MTK_IOMMU_TYPE_MM,
+@@ -1903,6 +2002,7 @@ static const struct of_device_id mtk_iommu_of_ids[] = {
+ 	{ .compatible = "mediatek,mt2712-m4u", .data = &mt2712_data},
+ 	{ .compatible = "mediatek,mt6779-m4u", .data = &mt6779_data},
+ 	{ .compatible = "mediatek,mt6795-m4u", .data = &mt6795_data},
++	{ .compatible = "mediatek,mt6878-iommu-mm", .data = &mt6878_data},
+ 	{ .compatible = "mediatek,mt6893-iommu-mm", .data = &mt6893_data},
+ 	{ .compatible = "mediatek,mt8167-m4u", .data = &mt8167_data},
+ 	{ .compatible = "mediatek,mt8173-m4u", .data = &mt8173_data},
+--- a/drivers/memory/mtk-smi.c
++++ b/drivers/memory/mtk-smi.c
+@@ -10,11 +10,14 @@
+ #include <linux/err.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
++#include <linux/mfd/syscon.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/regmap.h>
+ #include <linux/soc/mediatek/mtk_sip_svc.h>
+ #include <soc/mediatek/smi.h>
+ #include <dt-bindings/memory/mt2701-larb-port.h>
+@@ -92,8 +95,25 @@
+ #define MTK_SMI_FLAG_SW_FLAG		BIT(1)
+ #define MTK_SMI_FLAG_SLEEP_CTL		BIT(2)
+ #define MTK_SMI_FLAG_CFG_PORT_SEC_CTL	BIT(3)
++#define MTK_SMI_FLAG_CFG_PORT_GCE	BIT(4)
+ #define MTK_SMI_CAPS(flags, _x)		(!!((flags) & (_x)))
+ 
++/*
++ * MTK_SMI_FLAG_CFG_PORT_GCE: the mmu_en bits of the display's larbs are in the secure world, and
++ * the firmware has the command engine (GCE) set them: it waits for one event and answers with
++ * another.
++ */
++#define MTK_SIP_CMDQ_CONTROL		MTK_SIP_SMC_CMD(0x518)
++#define CMDQ_ENABLE_DISP_VA		1
++#define GCE_THR_SLOT_CYCLES		0x30
++#define GCE_THR_ACTIVE_SLOT_CYCLES	0x3200
++#define GCE_SYNC_TOKEN_ID		0x60
++#define GCE_SYNC_TOKEN_VAL		0x64
++#define GCE_SYNC_TOKEN_UPD		0x68
++#define GCE_SYNC_TOKEN_SET		BIT(16)
++#define GCE_TOKEN_DISP_VA_START		692
++#define GCE_TOKEN_DISP_VA_END		693
++
+ struct mtk_smi_reg_pair {
+ 	unsigned int		offset;
+ 	u32			value;
+@@ -157,6 +177,7 @@ struct mtk_smi_larb { /* larb: local arbiter */
+ 	int				larbid;
+ 	u32				*mmu;
+ 	unsigned char			*bank;
++	struct regmap			*gce; /* MTK_SMI_FLAG_CFG_PORT_GCE */
+ };
+ 
+ static int
+@@ -236,6 +257,32 @@ static int mtk_smi_larb_config_port_mt8173(struct device *dev)
+ 	return 0;
+ }
+ 
++/* One call is for all the larbs of the display, it does no harm to repeat it */
++static int mtk_smi_larb_gce_enable_ports(struct mtk_smi_larb *larb)
++{
++	static DEFINE_MUTEX(lock);
++	struct arm_smccc_res res;
++	u32 val;
++	int ret;
++
++	guard(mutex)(&lock);
++
++	/* the same value as the mailbox driver, in case nobody has set it yet */
++	regmap_write(larb->gce, GCE_THR_SLOT_CYCLES, GCE_THR_ACTIVE_SLOT_CYCLES);
++	regmap_write(larb->gce, GCE_SYNC_TOKEN_UPD, GCE_TOKEN_DISP_VA_END);
++	regmap_write(larb->gce, GCE_SYNC_TOKEN_UPD, GCE_TOKEN_DISP_VA_START | GCE_SYNC_TOKEN_SET);
++
++	arm_smccc_smc(MTK_SIP_CMDQ_CONTROL, CMDQ_ENABLE_DISP_VA, 0, 0, 0, 0, 0, 0, &res);
++
++	regmap_write(larb->gce, GCE_SYNC_TOKEN_ID, GCE_TOKEN_DISP_VA_END);
++	ret = regmap_read_poll_timeout(larb->gce, GCE_SYNC_TOKEN_VAL, val, val, 10, 20000);
++	if (ret)
++		dev_err(larb->smi.dev, "the firmware did not enable the iommu: %ld\n",
++			(long)res.a0);
++
++	return ret;
++}
++
+ static int mtk_smi_larb_config_port_gen2_general(struct device *dev)
+ {
+ 	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
+@@ -280,9 +327,18 @@ static int mtk_smi_larb_config_port_gen2_general(struct device *dev)
+ 		reg |= BANK_SEL(larb->bank[i]);
+ 		writel(reg, larb->base + SMI_LARB_NONSEC_CON(i));
+ 	}
++
++	if (MTK_SMI_CAPS(flags_general, MTK_SMI_FLAG_CFG_PORT_GCE) && *larb->mmu)
++		return mtk_smi_larb_gce_enable_ports(larb);
++
+ 	return 0;
+ }
+ 
++static const u8 mtk_smi_larb_mt6878_ostd[MTK_LARB_NR_MAX][SMI_LARB_PORT_NR_MAX] = {
++	[0] = {0x2, 0x8, 0x1e, 0x8, 0x1e, 0x10, 0x1,},
++	[1] = {0x8, 0x1e, 0x8, 0x1e, 0x10, 0x1,},
++};
++
+ static const u8 mtk_smi_larb_mt6893_ostd[][SMI_LARB_PORT_NR_MAX] = {
+ 	[0] = {0x2, 0x6, 0x2, 0x2, 0x2, 0x28, 0x18, 0x18, 0x1, 0x1, 0x1, 0x8,
+ 	       0x8, 0x1, 0x3f},
+@@ -533,6 +589,13 @@ static const struct mtk_smi_larb_gen mtk_smi_larb_mt8188 = {
+ 	.ostd		            = mtk_smi_larb_mt8188_ostd,
+ };
+ 
++static const struct mtk_smi_larb_gen mtk_smi_larb_mt6878 = {
++	.config_port                = mtk_smi_larb_config_port_gen2_general,
++	.flags_general	            = MTK_SMI_FLAG_THRT_UPDATE | MTK_SMI_FLAG_SW_FLAG |
++				      MTK_SMI_FLAG_CFG_PORT_GCE,
++	.ostd		            = mtk_smi_larb_mt6878_ostd,
++};
++
+ static const struct mtk_smi_larb_gen mtk_smi_larb_mt8192 = {
+ 	.config_port                = mtk_smi_larb_config_port_gen2_general,
+ 	.ostd			    = mtk_smi_larb_mt8192_ostd,
+@@ -550,6 +613,7 @@ static const struct of_device_id mtk_smi_larb_of_ids[] = {
+ 	{.compatible = "mediatek,mt2712-smi-larb", .data = &mtk_smi_larb_mt2712},
+ 	{.compatible = "mediatek,mt6779-smi-larb", .data = &mtk_smi_larb_mt6779},
+ 	{.compatible = "mediatek,mt6795-smi-larb", .data = &mtk_smi_larb_mt8173},
++	{.compatible = "mediatek,mt6878-smi-larb", .data = &mtk_smi_larb_mt6878},
+ 	{.compatible = "mediatek,mt6893-smi-larb", .data = &mtk_smi_larb_mt6893},
+ 	{.compatible = "mediatek,mt8167-smi-larb", .data = &mtk_smi_larb_mt8167},
+ 	{.compatible = "mediatek,mt8173-smi-larb", .data = &mtk_smi_larb_mt8173},
+@@ -663,6 +727,12 @@ static int mtk_smi_larb_probe(struct platform_device *pdev)
+ 
+ 	larb->smi.dev = dev;
+ 
++	if (MTK_SMI_CAPS(larb->larb_gen->flags_general, MTK_SMI_FLAG_CFG_PORT_GCE)) {
++		larb->gce = syscon_regmap_lookup_by_phandle(dev->of_node, "mediatek,gce");
++		if (IS_ERR(larb->gce))
++			return dev_err_probe(dev, PTR_ERR(larb->gce), "no gce\n");
++	}
++
+ 	ret = mtk_smi_device_link_common(dev, &larb->smi_common_dev);
+ 	if (ret < 0)
+ 		return ret;
+@@ -776,6 +846,13 @@ static const struct mtk_smi_common_plat mtk_smi_common_mt6795 = {
+ 	.init     = mtk_smi_common_mt6795_init,
+ };
+ 
++static const struct mtk_smi_common_plat mtk_smi_common_mt6878 = {
++	.type     = MTK_SMI_GEN2,
++	.bus_sel  = F_MMU1_LARB(1) | F_MMU1_LARB(3) | F_MMU1_LARB(5) |
++		    F_MMU1_LARB(7),
++	.init     = mtk_smi_common_mt8195_init,
++};
++
+ static const struct mtk_smi_common_plat mtk_smi_common_mt6893 = {
+ 	.type     = MTK_SMI_GEN2,
+ 	.has_gals = true,
+@@ -845,6 +922,7 @@ static const struct of_device_id mtk_smi_common_of_ids[] = {
+ 	{.compatible = "mediatek,mt2712-smi-common", .data = &mtk_smi_common_gen2},
+ 	{.compatible = "mediatek,mt6779-smi-common", .data = &mtk_smi_common_mt6779},
+ 	{.compatible = "mediatek,mt6795-smi-common", .data = &mtk_smi_common_mt6795},
++	{.compatible = "mediatek,mt6878-smi-common", .data = &mtk_smi_common_mt6878},
+ 	{.compatible = "mediatek,mt6893-smi-common", .data = &mtk_smi_common_mt6893},
+ 	{.compatible = "mediatek,mt8167-smi-common", .data = &mtk_smi_common_gen2},
+ 	{.compatible = "mediatek,mt8173-smi-common", .data = &mtk_smi_common_gen2},

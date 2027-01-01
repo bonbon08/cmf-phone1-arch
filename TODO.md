@@ -8,7 +8,7 @@ add what you find.
 
 | What | How to test | Code |
 |---|---|---|
-| Picture of the mainline display driver | look at the lock screen during a test boot of 7.3: colours, stripes, flicker, screen off and on | `mainline/tree-patches/display.patch`, `mainline/drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c` |
+| Power key on mainline 7.3 | press the real key during a test boot: screen off, on, several times. A simulated key works (run 146); in run 140 a second press of the real one was not counted | `mainline/drivers/mfd/mtk-spmi-pmic.c` |
 | USB host on mainline 7.3 | a test boot (`mainline/test/boot73/run-test.sh`) with a USB stick or keyboard on an OTG adapter plugged in while it runs; its log (`out/boot73-log-<n>.txt`, "usb host" lines and dmesg) should show the device | `mainline/dts/mt6878-nothing-tetris.dts` (`&ssusb`), mtu3 changes in `mainline/apply-to-tree.sh` |
 | USB keyboard over an OTG adapter | plug it in; `cat /sys/class/usb_role/*/role` should say `host`, `journalctl -b \| grep tetris-usb-role` shows "host (Type-C stack)" | `rootfs/overlay/usr/local/bin/tetris-usb-role` |
 | Double-tap to wake (FT3519 port) | `sudo python3 mainline/test/gesture-test.py` on the phone, then double-tap the dark screen; touch must work after waking | `mainline/drivers/input/touchscreen/focaltech-ft3519.c` |
@@ -387,16 +387,27 @@ by `initramfs/init` right before the vendor module it replaces.
      Screen off saves about 0.6 W (4 rounds; the charger's ADC is too rough for absolute values).
      The first commands to the panel timed out until the DSI got its interrupt before it
      registers the host: with the panel already there the registration brings up the whole display.
-     Not tested: the picture by eye, hours of use, sleep current.
+     The picture is good by eye (owner, run 137; camera, run 146).
+     **Display IOMMU works since 1 Jan (run 146)**: picture clean, 5 times off and on with a
+     simulated power key, no faults (`mainline/tree-patches/iommu.patch`). Three things the
+     mainline drivers do not know, each of them necessary or done by the vendor as well:
+     - the `mmu_en` bits of the larbs' ports are in the secure world. Without them the ports
+       bypass the IOMMU and read at the untranslated address: that were the stripes of runs 139/140,
+       no fault is reported. SMC 0x518 with 1 has the firmware set them, with the GCE's events
+       692 (start) and 693 (done). The larb driver does this at each resume;
+     - before the first such call the secure bank of the IOMMU has to be set up (SMC 0x514 with
+       0x400). Without it the firmware's GCE thread hangs until the next reboot (runs 144, 145);
+     - a hypervisor keeps the page table the hardware uses (the register always reads 0xf9f00000)
+       and wants to hear of each mapping (0xbb00ffa7).
+     The overlay's underflow bit is set in nearly every frame, with a good picture as well.
+     Not tested: hours of use, sleep with the IOMMU, sleep current.
      Open, in this order:
      - **DISP power domain off.** Its reset clears 0x14000a00/a04/a08, and without them the kernel
-       cannot write the routes (0xc04-0xe2c). Only the secure world sets them: SMC
-       `MTK_SIP_CMDQ_CONTROL` (0x518) with 1 (`CMDQ_ENABLE_DISP_VA`) starts a list on secure GCE
-       thread 29. On 7.3 the GCE cannot fetch instructions, as its IOMMU (0x1e802000, larb 41) has
-       no driver. Needed: IOMMU data for the MT6878, SMI larbs, the GCE, and the SMC after each
-       power-on. Until then `MTK_SCPD_ALWAYS_ON`.
+       cannot write the routes (0xc04-0xe2c). The firmware call above should set them again, now
+       that it works: try without `MTK_SCPD_ALWAYS_ON`.
+     - the GCE's clock has no driver (on since the bootloader), and the GCE is only a syscon node.
      - MM_INFRA, the parent of DISP, is a domain with hardware voters.
-     - with the IOMMU: scattered buffers, so the GPU can render straight into any buffer.
+     - scattered buffers are possible now: let the GPU render straight into any buffer.
      - colour blocks (CCORR, AAL, GAMMA, DITHER), AFBC, high brightness for the fingerprint sensor.
      - `rmmod mediatek-drm` warns in `devm_mipi_dsi_detach` (the host goes first).
      - the touch driver has no notification of screen off (a panel follower on 7.x).

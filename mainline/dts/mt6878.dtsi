@@ -16,6 +16,7 @@
 
 #include <dt-bindings/clock/mediatek,mt6878-clk.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/memory/mediatek,mt6878-memory-port.h>
 #include <dt-bindings/power/mediatek,mt6878-power.h>
 #include <dt-bindings/reset/mediatek,mt6878-consys.h>
 #include <dt-bindings/interrupt-controller/irq.h>
@@ -788,9 +789,8 @@
 		/* the radios: Wi-Fi, Bluetooth, GNSS, FM (digital part; the radio chip is separate) */
 		/*
 		 * The display: overlays -> compressor -> DSI. The picture quality blocks between
-		 * them, which the bootloader uses, are left out. The overlays read physical
-		 * addresses, the IOMMU in front of them is off. All of it is in one power domain,
-		 * which the clocks of the mmsys keep on.
+		 * them, which the bootloader uses, are left out. The overlays read memory through the
+		 * IOMMU. All of it is in one power domain, which the clocks of the mmsys keep on.
 		 */
 		mmsys: syscon@14000000 {
 			compatible = "mediatek,mt6878-mmsys", "syscon";
@@ -813,6 +813,8 @@
 			reg = <0 0x14002000 0 0x1000>;
 			interrupts = <GIC_SPI 302 IRQ_TYPE_LEVEL_HIGH 0>;
 			clocks = <&mmsys CLK_MM_DISP_OVL0_2L>;
+			iommus = <&disp_iommu M4U_L0_P1_DISP_OVL0_2L_HDR>,
+				 <&disp_iommu M4U_L0_P2_DISP_OVL0_2L_RDMA0>;
 			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 			status = "disabled";
 		};
@@ -822,6 +824,8 @@
 			reg = <0 0x14003000 0 0x1000>;
 			interrupts = <GIC_SPI 304 IRQ_TYPE_LEVEL_HIGH 0>;
 			clocks = <&mmsys CLK_MM_DISP_OVL1_2L>;
+			iommus = <&disp_iommu M4U_L1_P0_DISP_OVL1_2L_HDR>,
+				 <&disp_iommu M4U_L1_P1_DISP_OVL1_2L_RDMA0>;
 			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 			status = "disabled";
 		};
@@ -844,6 +848,30 @@
 			phy-names = "dphy";
 			#address-cells = <1>;
 			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		larb0: smi@1401e000 {
+			compatible = "mediatek,mt6878-smi-larb";
+			reg = <0 0x1401e000 0 0x1000>;
+			clocks = <&mmsys CLK_MM_SMI_COMMON>, <&mmsys CLK_MM_SMI_COMMON>;
+			clock-names = "apb", "smi";
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			mediatek,gce = <&gce>;
+			mediatek,larb-id = <SMI_L0_ID>;
+			mediatek,smi = <&smi_common>;
+			status = "disabled";
+		};
+
+		larb1: smi@1401f000 {
+			compatible = "mediatek,mt6878-smi-larb";
+			reg = <0 0x1401f000 0 0x1000>;
+			clocks = <&mmsys CLK_MM_SMI_COMMON>, <&mmsys CLK_MM_SMI_COMMON>;
+			clock-names = "apb", "smi";
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			mediatek,gce = <&gce>;
+			mediatek,larb-id = <SMI_L1_ID>;
+			mediatek,smi = <&smi_common>;
 			status = "disabled";
 		};
 
@@ -876,6 +904,30 @@
 					     <GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH 0>;
 				resets = <&consys MT6878_CONSYS_RST_BT>;
 			};
+		};
+
+		/* MM_INFRA, the way of the multimedia blocks to the memory; on since the bootloader */
+		smi_common: smi@1e801000 {
+			compatible = "mediatek,mt6878-smi-common";
+			reg = <0 0x1e801000 0 0x1000>;
+			clocks = <&topckgen CLK_TOP_MMINFRA>, <&topckgen CLK_TOP_MMINFRA>;
+			clock-names = "apb", "smi";
+			status = "disabled";
+		};
+
+		disp_iommu: iommu@1e802000 {
+			compatible = "mediatek,mt6878-iommu-mm";
+			reg = <0 0x1e802000 0 0x1000>;
+			interrupts = <GIC_SPI 278 IRQ_TYPE_LEVEL_HIGH 0>;
+			mediatek,larbs = <&larb0>, <&larb1>;
+			#iommu-cells = <1>;
+			status = "disabled";
+		};
+
+		/* the display's command engine; its clock is on since the bootloader */
+		gce: syscon@1e980000 {
+			compatible = "mediatek,mt6878-gce", "syscon";
+			reg = <0 0x1e980000 0 0x4000>;
 		};
 
 		scpsys: syscon@1c001000 {

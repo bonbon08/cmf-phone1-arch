@@ -232,7 +232,7 @@ static int mtk_spmi_pmic_irq_init(struct mtk_spmi_pmic *pmic)
 {
 	const struct mtk_spmi_pmic_data *data = pmic->data;
 	struct device *dev = pmic->dev;
-	unsigned int i, j;
+	unsigned int i, j, pending;
 	int irq, ret;
 
 	ret = devm_mutex_init(dev, &pmic->irq_lock);
@@ -272,8 +272,22 @@ static int mtk_spmi_pmic_irq_init(struct mtk_spmi_pmic *pmic)
 		return 0;
 	}
 
-	return devm_request_threaded_irq(dev, irq, NULL, mtk_spmi_pmic_irq_thread,
-					 IRQF_ONESHOT, dev_name(dev), pmic);
+	ret = devm_request_threaded_irq(dev, irq, NULL, mtk_spmi_pmic_irq_thread,
+					IRQF_ONESHOT, dev_name(dev), pmic);
+	if (ret)
+		return ret;
+
+	/*
+	 * The PMIC sends no further request until the last one is acknowledged. One sent after
+	 * the acknowledgment above, but before the handler was there, is lost, and no interrupt
+	 * (the power key's, for one) would ever come: acknowledge it now.
+	 */
+	if (!regmap_read(pmic->regmap, MTK_SPMI_PMIC_RCS_INT_DONE, &pending) && pending) {
+		dev_info(dev, "acknowledging an interrupt request from before the handler\n");
+		regmap_write(pmic->regmap, MTK_SPMI_PMIC_RCS_INT_DONE, 1);
+	}
+
+	return 0;
 }
 
 static const struct regmap_config mtk_spmi_pmic_regmap_config = {

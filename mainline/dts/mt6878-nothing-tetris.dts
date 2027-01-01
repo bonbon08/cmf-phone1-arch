@@ -354,6 +354,18 @@
 	status = "okay";
 };
 
+&disp_iommu {
+	status = "okay";
+};
+
+&larb0 {
+	status = "okay";
+};
+
+&larb1 {
+	status = "okay";
+};
+
 &mmsys {
 	status = "okay";
 };
@@ -367,5 +379,9 @@
 };
 
 &ovl1_2l {
+	status = "okay";
+};
+
+&smi_common {
 	status = "okay";
 };

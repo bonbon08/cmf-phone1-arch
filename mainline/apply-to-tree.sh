@@ -56,6 +56,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          include/linux/regulator/mt6369-regulator.h \
          include/dt-bindings/clock/mediatek,mt6685-clk.h \
          include/dt-bindings/clock/mediatek,mt6878-clk.h \
+         include/dt-bindings/memory/mediatek,mt6878-memory-port.h \
          include/dt-bindings/power/mediatek,mt6878-power.h \
          include/dt-bindings/reset/mediatek,mt6878-consys.h \
          include/dt-bindings/iio/adc/mediatek,mt6375-adc.h \
