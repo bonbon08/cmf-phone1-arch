@@ -111,10 +111,9 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6878[] = {
 					MT6878_TOP_AXI_PROT_EN_MMSYS_STA_0_RDY),
 		},
 		/*
-		 * Its reset closes the routes between the display blocks for the kernel, and only
-		 * the firmware can open them again, through the command engine (GCE).
+		 * Its reset closes the routes between the display blocks for the kernel. The
+		 * firmware opens them again when the larbs (mtk-smi) ask it to enable the IOMMU.
 		 */
-		.caps = MTK_SCPD_ALWAYS_ON,
 	},
 };
 

@@ -1218,10 +1218,10 @@ index 000000000..cc1add24b
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/clk/mediatek/clk-mt6878-mm.c b/drivers/clk/mediatek/clk-mt6878-mm.c
 new file mode 100644
-index 000000000..cd2d5bd7f
+index 000000000..c0e11da86
 --- /dev/null
 +++ b/drivers/clk/mediatek/clk-mt6878-mm.c
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,121 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Clock gates of the display subsystem (MMSYS) of the MediaTek MT6878
@@ -1247,6 +1247,18 @@ index 000000000..cd2d5bd7f
 +	.clr_ofs = 0x118,
 +	.sta_ofs = 0x110,
 +};
++
++/*
++ * The bus protection of the power domain only answers while the clock of the SMI common port runs.
++ * So that one and its parents are never closed alone: they end with the power of the domain.
++ */
++static struct clk_ops mm_bus_gate_ops;
++
++#define GATE_MM0_BUS(_id, _name, _parent, _shift)		\
++	GATE_MTK(_id, _name, _parent, &mm0_cg_regs, _shift, &mm_bus_gate_ops)
++
++#define GATE_MM1_BUS(_id, _name, _parent, _shift)		\
++	GATE_MTK(_id, _name, _parent, &mm1_cg_regs, _shift, &mm_bus_gate_ops)
 +
 +#define GATE_MM0(_id, _name, _parent, _shift)			\
 +	GATE_MTK(_id, _name, _parent, &mm0_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
@@ -1288,15 +1300,15 @@ index 000000000..cd2d5bd7f
 +	GATE_MM0(CLK_MM_DISP_DSI0, "mm_CLK0", "mm_disp_apb_bus", 24),
 +	GATE_MM0(CLK_MM_DISP_DSI1, "mm_CLK1", "mm_disp_apb_bus", 25),
 +	GATE_MM0(CLK_MM_DISP_WDMA1, "mm_disp_wdma1", "mm_smi_common", 26),
-+	GATE_MM0(CLK_MM_DISP_APB_BUS, "mm_disp_apb_bus", "mm_26m_ck", 27),
++	GATE_MM0_BUS(CLK_MM_DISP_APB_BUS, "mm_disp_apb_bus", "mm_26m_ck", 27),
 +	GATE_MM0(CLK_MM_DISP_FAKE_ENG0, "mm_disp_fake_eng0", "mm_disp_apb_bus", 28),
 +	GATE_MM0(CLK_MM_DISP_FAKE_ENG1, "mm_disp_fake_eng1", "mm_disp_apb_bus", 29),
 +	GATE_MM0(CLK_MM_DISP_MUTEX0, "mm_disp_mutex0", "mm_disp_apb_bus", 30),
-+	GATE_MM0(CLK_MM_SMI_COMMON, "mm_smi_common", "mm_disp_apb_bus", 31),
++	GATE_MM0_BUS(CLK_MM_SMI_COMMON, "mm_smi_common", "mm_disp_apb_bus", 31),
 +	/* MM1 */
 +	GATE_MM1(CLK_MM_DSI0, "mm_dsi0_ck", "mm_disp_apb_bus", 0),
 +	GATE_MM1(CLK_MM_DSI1, "mm_dsi1_ck", "mm_disp_apb_bus", 1),
-+	GATE_MM1(CLK_MM_26M, "mm_26m_ck", "top_disp0_ck", 11),
++	GATE_MM1_BUS(CLK_MM_26M, "mm_26m_ck", "top_disp0_ck", 11),
 +};
 +
 +static const struct mtk_clk_desc mm_desc = {
@@ -1305,6 +1317,14 @@ index 000000000..cd2d5bd7f
 +	.need_runtime_pm = true,
 +};
 +
++static int clk_mt6878_mm_probe(struct platform_device *pdev)
++{
++	mm_bus_gate_ops = mtk_clk_gate_ops_setclr;
++	mm_bus_gate_ops.disable = NULL;
++
++	return mtk_clk_pdev_probe(pdev);
++}
++
 +static const struct platform_device_id clk_mt6878_mm_id_table[] = {
 +	{ .name = "clk-mt6878-mm", .driver_data = (kernel_ulong_t)&mm_desc },
 +	{ /* sentinel */ }
@@ -1312,7 +1332,7 @@ index 000000000..cd2d5bd7f
 +MODULE_DEVICE_TABLE(platform, clk_mt6878_mm_id_table);
 +
 +static struct platform_driver clk_mt6878_mm_drv = {
-+	.probe = mtk_clk_pdev_probe,
++	.probe = clk_mt6878_mm_probe,
 +	.remove = mtk_clk_pdev_remove,
 +	.driver = {
 +		.name = "clk-mt6878-mm",
@@ -3097,7 +3117,7 @@ index ad8c8b823..6b6eb9407 100644
  	select DRM_BRIDGE_CONNECTOR
  	select DRM_MIPI_DSI
 diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
-index 97e3ff412..683a106ad 100644
+index 97e3ff412..87b177b39 100644
 --- a/drivers/gpu/drm/mediatek/mtk_crtc.c
 +++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
 @@ -346,6 +346,7 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
@@ -3126,6 +3146,94 @@ index 97e3ff412..683a106ad 100644
  		mtk_ddp_comp_start(comp);
  	}
  
+@@ -774,19 +779,58 @@ void mtk_crtc_async_update(struct drm_crtc *crtc, struct drm_plane *plane,
+ 	mtk_crtc_update_config(mtk_crtc, false);
+ }
+ 
++static void mtk_crtc_power_off(struct mtk_crtc *mtk_crtc, int nr)
++{
++	while (--nr > 0) {
++		struct device *dev = mtk_crtc->ddp_comp[nr]->dev;
++
++		if (dev && pm_runtime_enabled(dev))
++			pm_runtime_put(dev);
++	}
++
++	mtk_ddp_comp_power_off(mtk_crtc->ddp_comp[0]);
++}
++
++/*
++ * The first component switches the power domain on. The others with runtime PM are resumed for what
++ * depends on them: each has its own larb, which loses its settings with the power.
++ */
++static int mtk_crtc_power_on(struct mtk_crtc *mtk_crtc)
++{
++	int i, ret;
++
++	ret = mtk_ddp_comp_power_on(mtk_crtc->ddp_comp[0]);
++	if (ret < 0)
++		return ret;
++
++	for (i = 1; i < mtk_crtc->ddp_comp_nr; i++) {
++		struct device *dev = mtk_crtc->ddp_comp[i]->dev;
++
++		if (!dev || !pm_runtime_enabled(dev))
++			continue;
++
++		ret = pm_runtime_resume_and_get(dev);
++		if (ret < 0) {
++			mtk_crtc_power_off(mtk_crtc, i);
++			return ret;
++		}
++	}
++
++	return 0;
++}
++
+ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
+ 				   struct drm_atomic_commit *state)
+ {
+ 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
+-	struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[0];
+ 	struct drm_device *dev = mtk_crtc->base.dev;
+ 	int ret;
+ 
+ 	drm_dbg_driver(dev, "%s %d\n", __func__, crtc->base.id);
+ 
+-	ret = mtk_ddp_comp_power_on(comp);
++	ret = mtk_crtc_power_on(mtk_crtc);
+ 	if (ret < 0) {
+-		DRM_DEV_ERROR(comp->dev, "Failed to enable power domain: %d\n", ret);
++		drm_err(dev, "Failed to enable power domain: %d\n", ret);
+ 		return;
+ 	}
+ 
+@@ -794,7 +838,7 @@ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
+ 
+ 	ret = mtk_crtc_ddp_hw_init(mtk_crtc);
+ 	if (ret) {
+-		mtk_ddp_comp_power_off(comp);
++		mtk_crtc_power_off(mtk_crtc, mtk_crtc->ddp_comp_nr);
+ 		return;
+ 	}
+ 
+@@ -806,7 +850,6 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
+ 				    struct drm_atomic_commit *state)
+ {
+ 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
+-	struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[0];
+ 	struct drm_device *dev = mtk_crtc->base.dev;
+ 	int i;
+ 
+@@ -838,7 +881,7 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
+ 
+ 	drm_crtc_vblank_off(crtc);
+ 	mtk_crtc_ddp_hw_fini(mtk_crtc);
+-	mtk_ddp_comp_power_off(comp);
++	mtk_crtc_power_off(mtk_crtc, mtk_crtc->ddp_comp_nr);
+ 
+ 	mtk_crtc->enabled = false;
+ }
 diff --git a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
 index 9672ea1f9..ba809a719 100644
 --- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
@@ -10766,10 +10874,10 @@ index a251af00e..e7f1888b2 100644
  	MTK_EINT_PIN(198, 3, 2, 0),
 diff --git a/drivers/pmdomain/mediatek/mt6878-pm-domains.h b/drivers/pmdomain/mediatek/mt6878-pm-domains.h
 new file mode 100644
-index 000000000..a56a38e28
+index 000000000..0c701d76f
 --- /dev/null
 +++ b/drivers/pmdomain/mediatek/mt6878-pm-domains.h
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,128 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef __SOC_MEDIATEK_MT6878_PM_DOMAINS_H
 +#define __SOC_MEDIATEK_MT6878_PM_DOMAINS_H
@@ -10883,10 +10991,9 @@ index 000000000..a56a38e28
 +					MT6878_TOP_AXI_PROT_EN_MMSYS_STA_0_RDY),
 +		},
 +		/*
-+		 * Its reset closes the routes between the display blocks for the kernel, and only
-+		 * the firmware can open them again, through the command engine (GCE).
++		 * Its reset closes the routes between the display blocks for the kernel. The
++		 * firmware opens them again when the larbs (mtk-smi) ask it to enable the IOMMU.
 +		 */
-+		.caps = MTK_SCPD_ALWAYS_ON,
 +	},
 +};
 +
@@ -14164,10 +14271,15 @@ index 000000000..5bfed81c2
 +
 +#endif /* __SOC_MEDIATEK_MT6878_MMSYS_H */
 diff --git a/drivers/soc/mediatek/mtk-mmsys.c b/drivers/soc/mediatek/mtk-mmsys.c
-index 2f3e0778b..d374d7dbe 100644
+index 2f3e0778b..3be76f71e 100644
 --- a/drivers/soc/mediatek/mtk-mmsys.c
 +++ b/drivers/soc/mediatek/mtk-mmsys.c
-@@ -14,6 +14,7 @@
+@@ -10,10 +10,12 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
+ #include <linux/reset-controller.h>
  #include <linux/soc/mediatek/mtk-mmsys.h>
  
  #include "mtk-mmsys.h"
@@ -14175,7 +14287,7 @@ index 2f3e0778b..d374d7dbe 100644
  #include "mt8167-mmsys.h"
  #include "mt8173-mmsys.h"
  #include "mt8183-mmsys.h"
-@@ -53,6 +54,17 @@ static const struct mtk_mmsys_driver_data mt6797_mmsys_driver_data = {
+@@ -53,6 +55,18 @@ static const struct mtk_mmsys_driver_data mt6797_mmsys_driver_data = {
  	.clk_driver = "clk-mt6797-mm",
  };
  
@@ -14188,12 +14300,13 @@ index 2f3e0778b..d374d7dbe 100644
 +	.ddp_resets = MT6878_MMSYS_SW0_RST_DDP,
 +	.routes_start = MT6878_DISP_REG_OVL_BG_CB0_MOUT_EN,
 +	.routes_end = MT6878_DISP_REG_ROUTES_END,
++	.runtime_pm = true,
 +};
 +
  static const struct mtk_mmsys_driver_data mt8167_mmsys_driver_data = {
  	.clk_driver = "clk-mt8167-mm",
  	.routes = mt8167_mmsys_routing_table,
-@@ -215,6 +227,24 @@ void mtk_mmsys_ddp_disconnect(struct device *dev,
+@@ -215,6 +229,29 @@ void mtk_mmsys_ddp_disconnect(struct device *dev,
  }
  EXPORT_SYMBOL_GPL(mtk_mmsys_ddp_disconnect);
  
@@ -14206,19 +14319,38 @@ index 2f3e0778b..d374d7dbe 100644
 +	if (!mmsys->data->routes_end)
 +		return;
 +
++	if (pm_runtime_resume_and_get(dev) < 0)
++		return;
++
 +	writel(~mmsys->data->ddp_resets, mmsys->regs + mmsys->data->sw0_rst_offset);
 +	usleep_range(20, 50);
 +	writel(~0, mmsys->regs + mmsys->data->sw0_rst_offset);
 +
 +	for (addr = mmsys->data->routes_start; addr <= mmsys->data->routes_end; addr += 4)
 +		writel(0, mmsys->regs + addr);
++
++	pm_runtime_put(dev);
 +}
 +EXPORT_SYMBOL_GPL(mtk_mmsys_ddp_reset);
 +
  void mtk_mmsys_merge_async_config(struct device *dev, int idx, int width, int height,
  				  struct cmdq_pkt *cmdq_pkt)
  {
-@@ -463,6 +493,7 @@ static const struct of_device_id of_match_mtk_mmsys[] = {
+@@ -428,6 +465,13 @@ static int mtk_mmsys_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, mmsys);
+ 
++	/* the clocks and the display driver are children: they keep the power domain on */
++	if (mmsys->data->runtime_pm) {
++		ret = devm_pm_runtime_enable(dev);
++		if (ret)
++			return ret;
++	}
++
+ 	clks = platform_device_register_data(&pdev->dev, mmsys->data->clk_driver,
+ 					     PLATFORM_DEVID_AUTO, NULL, 0);
+ 	if (IS_ERR(clks))
+@@ -463,6 +507,7 @@ static const struct of_device_id of_match_mtk_mmsys[] = {
  	{ .compatible = "mediatek,mt6779-mmsys", .data = &mt6779_mmsys_driver_data },
  	{ .compatible = "mediatek,mt6795-mmsys", .data = &mt6795_mmsys_driver_data },
  	{ .compatible = "mediatek,mt6797-mmsys", .data = &mt6797_mmsys_driver_data },
@@ -14227,7 +14359,7 @@ index 2f3e0778b..d374d7dbe 100644
  	{ .compatible = "mediatek,mt8173-mmsys", .data = &mt8173_mmsys_driver_data },
  	{ .compatible = "mediatek,mt8183-mmsys", .data = &mt8183_mmsys_driver_data },
 diff --git a/drivers/soc/mediatek/mtk-mmsys.h b/drivers/soc/mediatek/mtk-mmsys.h
-index c51a5e334..6a5f6b07a 100644
+index c51a5e334..be50e72a5 100644
 --- a/drivers/soc/mediatek/mtk-mmsys.h
 +++ b/drivers/soc/mediatek/mtk-mmsys.h
 @@ -132,6 +132,10 @@ struct mtk_mmsys_routes {
@@ -14241,13 +14373,14 @@ index c51a5e334..6a5f6b07a 100644
   *
   * Each MMSYS (multi-media system) may have different settings, they may use
   * different clock sources, mux settings, reset control ...etc., and these
-@@ -146,6 +150,9 @@ struct mtk_mmsys_driver_data {
+@@ -146,6 +150,10 @@ struct mtk_mmsys_driver_data {
  	const u32 num_resets;
  	const bool is_vppsys;
  	const u8 vsync_len;
 +	const u32 ddp_resets;
 +	const u16 routes_start;
 +	const u16 routes_end;
++	const bool runtime_pm;
  };
  
  /*

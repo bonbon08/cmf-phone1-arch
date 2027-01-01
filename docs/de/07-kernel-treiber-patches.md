@@ -373,9 +373,11 @@ Das Display läuft mit Mainlines `mediatek-drm`. `mainline/tree-patches/display.
 MT6878: zwei Overlay-Blöcke, den Encoder für komprimiertes Video (DSC), das DSI und sein PHY. Das
 Panel hat einen eigenen Treiber (S6E8FC3X02, 60 und 120 Hz, Helligkeit). Der Treiber löst simpledrm
 beim Start ab; „Bildschirm aus“ hält Takte und PLL an und spart etwa 0,6 W. Die Power-Domain des
-Displays muss vorerst an bleiben: Ihr Reset sperrt die Verbindungen zwischen den Blöcken, und nur die
-sichere Welt kann sie wieder öffnen, über die Befehls-Engine. Ob der unten beschriebene Aufruf das
-erledigt, ist noch nicht getestet.
+Displays geht dabei mit aus, das spart zusätzlich nichts Messbares. Ihr Reset sperrt die Verbindungen
+zwischen den Blöcken, und nur die sichere Welt kann sie wieder öffnen: Der unten beschriebene Aufruf
+an die Firmware erledigt das mit. Der Takt für den Speicheranschluss des Displays muss laufen, bis die
+Domain aus ist. Sonst bricht das Abschalten auf halbem Weg ab, und das Display bleibt vom Speicher
+getrennt (weißes Bild).
 
 Das Display liest seine Bilder über eine IOMMU (`mainline/tree-patches/iommu.patch`). Mainlines Treiber
 brauchen für den MT6878 drei Ergänzungen, alle sind Aufrufe an die Firmware:

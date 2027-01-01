@@ -24,6 +24,18 @@ static const struct mtk_gate_regs mm1_cg_regs = {
 	.sta_ofs = 0x110,
 };
 
+/*
+ * The bus protection of the power domain only answers while the clock of the SMI common port runs.
+ * So that one and its parents are never closed alone: they end with the power of the domain.
+ */
+static struct clk_ops mm_bus_gate_ops;
+
+#define GATE_MM0_BUS(_id, _name, _parent, _shift)		\
+	GATE_MTK(_id, _name, _parent, &mm0_cg_regs, _shift, &mm_bus_gate_ops)
+
+#define GATE_MM1_BUS(_id, _name, _parent, _shift)		\
+	GATE_MTK(_id, _name, _parent, &mm1_cg_regs, _shift, &mm_bus_gate_ops)
+
 #define GATE_MM0(_id, _name, _parent, _shift)			\
 	GATE_MTK(_id, _name, _parent, &mm0_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
 
@@ -64,15 +76,15 @@ static const struct mtk_gate mm_clks[] = {
 	GATE_MM0(CLK_MM_DISP_DSI0, "mm_CLK0", "mm_disp_apb_bus", 24),
 	GATE_MM0(CLK_MM_DISP_DSI1, "mm_CLK1", "mm_disp_apb_bus", 25),
 	GATE_MM0(CLK_MM_DISP_WDMA1, "mm_disp_wdma1", "mm_smi_common", 26),
-	GATE_MM0(CLK_MM_DISP_APB_BUS, "mm_disp_apb_bus", "mm_26m_ck", 27),
+	GATE_MM0_BUS(CLK_MM_DISP_APB_BUS, "mm_disp_apb_bus", "mm_26m_ck", 27),
 	GATE_MM0(CLK_MM_DISP_FAKE_ENG0, "mm_disp_fake_eng0", "mm_disp_apb_bus", 28),
 	GATE_MM0(CLK_MM_DISP_FAKE_ENG1, "mm_disp_fake_eng1", "mm_disp_apb_bus", 29),
 	GATE_MM0(CLK_MM_DISP_MUTEX0, "mm_disp_mutex0", "mm_disp_apb_bus", 30),
-	GATE_MM0(CLK_MM_SMI_COMMON, "mm_smi_common", "mm_disp_apb_bus", 31),
+	GATE_MM0_BUS(CLK_MM_SMI_COMMON, "mm_smi_common", "mm_disp_apb_bus", 31),
 	/* MM1 */
 	GATE_MM1(CLK_MM_DSI0, "mm_dsi0_ck", "mm_disp_apb_bus", 0),
 	GATE_MM1(CLK_MM_DSI1, "mm_dsi1_ck", "mm_disp_apb_bus", 1),
-	GATE_MM1(CLK_MM_26M, "mm_26m_ck", "top_disp0_ck", 11),
+	GATE_MM1_BUS(CLK_MM_26M, "mm_26m_ck", "top_disp0_ck", 11),
 };
 
 static const struct mtk_clk_desc mm_desc = {
@@ -81,6 +93,14 @@ static const struct mtk_clk_desc mm_desc = {
 	.need_runtime_pm = true,
 };
 
+static int clk_mt6878_mm_probe(struct platform_device *pdev)
+{
+	mm_bus_gate_ops = mtk_clk_gate_ops_setclr;
+	mm_bus_gate_ops.disable = NULL;
+
+	return mtk_clk_pdev_probe(pdev);
+}
+
 static const struct platform_device_id clk_mt6878_mm_id_table[] = {
 	{ .name = "clk-mt6878-mm", .driver_data = (kernel_ulong_t)&mm_desc },
 	{ /* sentinel */ }
@@ -88,7 +108,7 @@ static const struct platform_device_id clk_mt6878_mm_id_table[] = {
 MODULE_DEVICE_TABLE(platform, clk_mt6878_mm_id_table);
 
 static struct platform_driver clk_mt6878_mm_drv = {
-	.probe = mtk_clk_pdev_probe,
+	.probe = clk_mt6878_mm_probe,
 	.remove = mtk_clk_pdev_remove,
 	.driver = {
 		.name = "clk-mt6878-mm",

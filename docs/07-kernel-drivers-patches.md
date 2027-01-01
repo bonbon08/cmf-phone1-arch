@@ -357,9 +357,11 @@ a cache sync there; without it parts of old frames can show.
 The display runs on mainline's `mediatek-drm`. `mainline/tree-patches/display.patch` adds the MT6878:
 two overlay blocks, the encoder for compressed video (DSC), the DSI and its PHY. The panel has a
 driver of its own (S6E8FC3X02, 60 and 120 Hz, brightness). The driver replaces simpledrm at boot; screen
-off stops the clocks and the PLL and saves about 0.6 W. The power domain of the display has to stay
-on for now: its reset locks the routes between the blocks, and only the secure world can open them
-again, through the command engine. Whether the call described below does that is not tested yet.
+off stops the clocks and the PLL and saves about 0.6 W. The power domain of the display goes off too,
+which saves nothing measurable on top. Its reset locks the routes between the blocks, and only the
+secure world can open them again: the call to the firmware described below does that as well. The
+clock of the display's memory port has to run until the domain is off. Otherwise the switching off
+fails half-way, and the display stays cut off from the memory (white picture).
 
 The display reads its frames through an IOMMU (`mainline/tree-patches/iommu.patch`). Mainline's drivers
 need three additions for the MT6878, all of them calls into the firmware:
