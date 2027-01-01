@@ -8,7 +8,6 @@ add what you find.
 
 | What | How to test | Code |
 |---|---|---|
-| Power key on mainline 7.3 | press the real key during a test boot: screen off, on, several times. A simulated key works (run 146); in run 140 a second press of the real one was not counted | `mainline/drivers/mfd/mtk-spmi-pmic.c` |
 | USB host on mainline 7.3 | a test boot (`mainline/test/boot73/run-test.sh`) with a USB stick or keyboard on an OTG adapter plugged in while it runs; its log (`out/boot73-log-<n>.txt`, "usb host" lines and dmesg) should show the device | `mainline/dts/mt6878-nothing-tetris.dts` (`&ssusb`), mtu3 changes in `mainline/apply-to-tree.sh` |
 | USB keyboard over an OTG adapter | plug it in; `cat /sys/class/usb_role/*/role` should say `host`, `journalctl -b \| grep tetris-usb-role` shows "host (Type-C stack)" | `rootfs/overlay/usr/local/bin/tetris-usb-role` |
 | Double-tap to wake (FT3519 port) | `sudo python3 mainline/test/gesture-test.py` on the phone, then double-tap the dark screen; touch must work after waking | `mainline/drivers/input/touchscreen/focaltech-ft3519.c` |
@@ -373,7 +372,7 @@ by `initramfs/init` right before the vendor module it replaces.
      save nothing yet and the vendor kernel's reset is unexplained. The SPM's counters show that the
      26 MHz clock and VCORE were off for 0 % of the sleep. Still requesting them (`SPM_REQ_STA_*`,
      0x1c001860 and on; read while awake, so part of it may be gone in sleep):
-     - the display: switched off since run 136, but its power domain stays on (item 14);
+     - the display: switched off since run 136, and its power domain with it since run 149 (item 14), not counted again;
      - the modem, although it was never started (all `MD_*` requests);
      - peripheral clocks (`PERISYS`, `CG_CHECK`), SSPM and MCUPM.
   13. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
@@ -400,11 +399,23 @@ by `initramfs/init` right before the vendor module it replaces.
      - a hypervisor keeps the page table the hardware uses (the register always reads 0xf9f00000)
        and wants to hear of each mapping (0xbb00ffa7).
      The overlay's underflow bit is set in nearly every frame, with a good picture as well.
-     Not tested: hours of use, sleep with the IOMMU, sleep current.
+     The real power key works (owner, run 146: 9 presses, all counted, no errors).
+     **DISP power domain off works since 1 Jan (run 149)**: the domain goes off with the screen and
+     in sleep, and the picture is clean afterwards (camera; 3 cycles, 2 sleeps with the screen on,
+     1 with it off; the same with 6 cycles in run 148). What it needed:
+     - its reset clears 0x14000a00/a04/a08, without which the kernel cannot write the routes
+       (0xc04-0xe2c): the firmware call above sets them again;
+     - the bus protection only answers while the SMI common clock runs. Closed before, the switching
+       off fails half-way and leaves the display cut off from the memory: white picture (run 147), or
+       no picture after a sleep (run 148). So that gate and its parents are never closed alone;
+     - both overlays are resumed, not only the first: each has a larb that loses its settings.
+     It saves nothing measurable: 4 mW on average of 6 rounds that differ by about 100 mW.
+     genpd keeps all domains on until each consumer has a driver (`sync_state`). In the test boot the
+     Wi-Fi chip has none: write `1` without a newline to the power controller's `state_synced`.
+     About 10 IOMMU faults at the start of the driver (runs 148, 149) are the bootloader's picture, which
+     is still read until the reset; harmless.
+     Not tested: hours of use, sleep current.
      Open, in this order:
-     - **DISP power domain off.** Its reset clears 0x14000a00/a04/a08, and without them the kernel
-       cannot write the routes (0xc04-0xe2c). The firmware call above should set them again, now
-       that it works: try without `MTK_SCPD_ALWAYS_ON`.
      - the GCE's clock has no driver (on since the bootloader), and the GCE is only a syscon node.
      - MM_INFRA, the parent of DISP, is a domain with hardware voters.
      - scattered buffers are possible now: let the GPU render straight into any buffer.
