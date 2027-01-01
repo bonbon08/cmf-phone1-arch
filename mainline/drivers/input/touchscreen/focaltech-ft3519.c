@@ -29,6 +29,12 @@
 #include <linux/regulator/consumer.h>
 #include <linux/version.h>
 
+/* the callbacks around the picture (panel_enabled, panel_disabling) are not in older kernels */
+#define FT_PANEL_FOLLOWER (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0))
+#if FT_PANEL_FOLLOWER
+#include <drm/drm_panel.h>
+#endif
+
 #define FT_NAME			"focaltech-ft3519"
 #define FT_MAX_POINTS		10
 #define FT_REG_TOUCH		0x01
@@ -62,8 +68,9 @@ int touchpanel_event_call_notifier(unsigned long val, void *data);
 
 /*
  * Screen on and off come from the vendor display notifier (module mtk_disp_notify, values
- * from its mtk_disp_notify.h), taken at run time like the one above. Without it (mainline)
- * the controller simply stays awake with the screen off.
+ * from its mtk_disp_notify.h), taken at run time like the one above. On mainline the driver
+ * follows the panel its node points to ("panel"). Without either the controller simply stays
+ * awake with the screen off.
  */
 #define FT_DISP_EARLY_EVENT_BLANK	0x00
 #define FT_DISP_EVENT_BLANK		0x01
@@ -107,6 +114,9 @@ struct ft3519 {
 	struct notifier_block disp_nb;
 	int (*disp_unregister)(struct notifier_block *nb);
 	struct work_struct resume_work;
+#if FT_PANEL_FOLLOWER
+	struct drm_panel_follower follower;
+#endif
 };
 
 /* The chip answers a read after writing the register address */
@@ -560,7 +570,6 @@ static void ft_init_disp_notify(struct ft3519 *ft)
 {
 	int (*reg)(const char *source, struct notifier_block *nb);
 
-	INIT_WORK(&ft->resume_work, ft_resume_work);
 	reg = symbol_get(mtk_disp_notifier_register);
 	if (!reg) {
 		dev_info(ft->dev, "no display notifier, touch stays on with the screen off\n");
@@ -578,6 +587,54 @@ static void ft_init_disp_notify(struct ft3519 *ft)
 	symbol_put(mtk_disp_notifier_register);
 	devm_add_action_or_reset(ft->dev, ft_disp_unregister, ft);
 }
+
+#if FT_PANEL_FOLLOWER
+/* before the panel goes dark: no touches on a black screen */
+static int ft_panel_disabling(struct drm_panel_follower *follower)
+{
+	struct ft3519 *ft = container_of(follower, struct ft3519, follower);
+
+	cancel_work_sync(&ft->resume_work);
+	ft_suspend(ft);
+	return 0;
+}
+
+/* in a work, so that the chip's reset does not hold up the picture */
+static int ft_panel_enabled(struct drm_panel_follower *follower)
+{
+	struct ft3519 *ft = container_of(follower, struct ft3519, follower);
+
+	schedule_work(&ft->resume_work);
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs ft_follower_funcs = {
+	.panel_disabling = ft_panel_disabling,
+	.panel_enabled = ft_panel_enabled,
+};
+
+/* removing the follower counts as screen off: leave the chip and its interrupt awake */
+static void ft_cancel_resume(void *data)
+{
+	struct ft3519 *ft = data;
+
+	cancel_work_sync(&ft->resume_work);
+	ft_resume_work(&ft->resume_work);
+}
+
+static int ft_follow_panel(struct ft3519 *ft)
+{
+	int ret;
+
+	/* runs after the follower is gone */
+	ret = devm_add_action_or_reset(ft->dev, ft_cancel_resume, ft);
+	if (ret)
+		return ret;
+
+	ft->follower.funcs = &ft_follower_funcs;
+	return devm_drm_panel_add_follower(ft->dev, &ft->follower);
+}
+#endif
 
 static int ft_init_input(struct ft3519 *ft)
 {
@@ -644,6 +701,7 @@ static int ft_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	ft->dev = dev;
 	ft->double_tap = true;
 	mutex_init(&ft->lock);
+	INIT_WORK(&ft->resume_work, ft_resume_work);
 	i2c_set_clientdata(client, ft);
 
 	/* EPROBE_DEFER here leaves the device to the vendor driver, which is the fallback */
@@ -692,7 +750,17 @@ static int ft_probe(struct i2c_client *client, const struct i2c_device_id *id)
 		return dev_err_probe(dev, ret, "cannot create /proc/touchpanel\n");
 	devm_add_action_or_reset(dev, ft_remove_proc, ft);
 	devm_add_action_or_reset(dev, ft_put_notify, ft);
+#if FT_PANEL_FOLLOWER
+	if (drm_is_panel_follower(dev)) {
+		ret = ft_follow_panel(ft);
+		if (ret)
+			return dev_err_probe(dev, ret, "cannot follow the panel\n");
+	} else {
+		ft_init_disp_notify(ft);
+	}
+#else
 	ft_init_disp_notify(ft);
+#endif
 
 	dev_info(dev, "touch ready, %ux%u\n", ft->max_x, ft->max_y);
 	return 0;

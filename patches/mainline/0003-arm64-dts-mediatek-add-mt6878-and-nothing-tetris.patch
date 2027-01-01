@@ -12,7 +12,7 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..c5e59988f
+index 000000000..52f9af351
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 @@ -0,0 +1,387 @@
@@ -216,7 +216,7 @@ index 000000000..c5e59988f
 +&dsi0 {
 +	status = "okay";
 +
-+	panel@0 {
++	panel: panel@0 {
 +		compatible = "nothing,tetris-panel", "samsung,s6e8fc3x02";
 +		reg = <0>;
 +		reset-gpios = <&pio 90 GPIO_ACTIVE_LOW>;
@@ -2015,10 +2015,10 @@ index 000000000..f01812a80
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-ft3519-touch.dtsi b/arch/arm64/boot/dts/mediatek/tetris-ft3519-touch.dtsi
 new file mode 100644
-index 000000000..60a7dd761
+index 000000000..891752182
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/tetris-ft3519-touch.dtsi
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,25 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * CMF Phone 1 (Tetris): FocalTech FT3519 touch controller on I2C2, for
@@ -2040,6 +2040,7 @@ index 000000000..60a7dd761
 +		reset-gpios = <&pio 6 GPIO_ACTIVE_LOW>;
 +		dvdd-gpios = <&pio 69 GPIO_ACTIVE_HIGH>;
 +		vdd-supply = <&mt6369_vtp>;
++		panel = <&panel>;
 +		focaltech,display-coords = <0 0 1080 2400>;
 +	};
 +};

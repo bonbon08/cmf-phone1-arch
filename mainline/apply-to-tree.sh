@@ -115,6 +115,7 @@ make("drivers/input/misc", "obj-$(CONFIG_INPUT_REGULATOR_HAPTIC)\t+= regulator-h
 kconfig("drivers/input/touchscreen", "TOUCHSCREEN_EDT_FT5X06", "TOUCHSCREEN_FT3519", '''\
 \ttristate "FocalTech FT3519 touchscreen"
 \tdepends on I2C
+\tdepends on DRM || !DRM
 \thelp
 \t  Say Y or M if your device has a FocalTech FT3519 touch
 \t  controller, such as the CMF Phone 1 (multitouch, the spot of

@@ -8,6 +8,7 @@ add what you find.
 
 | What | How to test | Code |
 |---|---|---|
+| Touch and double-tap on mainline 7.3 | in a test boot: type on the lock screen, switch the screen off with the key, double-tap it, type again | `mainline/drivers/input/touchscreen/focaltech-ft3519.c` (panel follower) |
 | USB host on mainline 7.3 | a test boot (`mainline/test/boot73/run-test.sh`) with a USB stick or keyboard on an OTG adapter plugged in while it runs; its log (`out/boot73-log-<n>.txt`, "usb host" lines and dmesg) should show the device | `mainline/dts/mt6878-nothing-tetris.dts` (`&ssusb`), mtu3 changes in `mainline/apply-to-tree.sh` |
 | USB keyboard over an OTG adapter | plug it in; `cat /sys/class/usb_role/*/role` should say `host`, `journalctl -b \| grep tetris-usb-role` shows "host (Type-C stack)" | `rootfs/overlay/usr/local/bin/tetris-usb-role` |
 | Double-tap to wake (FT3519 port) | `sudo python3 mainline/test/gesture-test.py` on the phone, then double-tap the dark screen; touch must work after waking | `mainline/drivers/input/touchscreen/focaltech-ft3519.c` |
@@ -414,6 +415,8 @@ by `initramfs/init` right before the vendor module it replaces.
      Wi-Fi chip has none: write `1` without a newline to the power controller's `state_synced`.
      About 10 IOMMU faults at the start of the driver (runs 148, 149) are the bootloader's picture, which
      is still read until the reset; harmless.
+     The touch follows the panel since 1 Jan (run 150): gesture mode with the screen off, or sleep mode
+     without double-tap, and awake again with the screen, also after a sleep. No finger on it yet.
      Not tested: hours of use, sleep current.
      Open, in this order:
      - the GCE's clock has no driver (on since the bootloader), and the GCE is only a syscon node.
@@ -421,7 +424,6 @@ by `initramfs/init` right before the vendor module it replaces.
      - scattered buffers are possible now: let the GPU render straight into any buffer.
      - colour blocks (CCORR, AAL, GAMMA, DITHER), AFBC, high brightness for the fingerprint sensor.
      - `rmmod mediatek-drm` warns in `devm_mipi_dsi_detach` (the host goes first).
-     - the touch driver has no notification of screen off (a panel follower on 7.x).
 - Blocked (need blobs or a whole subsystem): modem, GNSS, camera,
   sensors hub, fingerprint TEE.
 - Chips in the vendor DT that are **not fitted** on this phone (no nodes needed): rt5133, both
