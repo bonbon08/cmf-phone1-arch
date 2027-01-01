@@ -38,9 +38,11 @@ mkdir -p "$R/vendor"; cp -a "$OUT/vendor-extract/vendor/firmware" "$R/vendor/"
     -ffreestanding -fno-stack-protector -fuse-ld=lld -o "$R/bin/tetris-splash" "$P/initramfs/tools/tetris-splash.c"
 install -Dm644 "$P/src/kernel-6.1/drivers/video/logo/logo_linux_clut224.ppm" "$R/etc/tux.ppm"
 
-# Index every built module by basename
+# Index every built module by basename. out/ also holds builds of other kernels (the 7.3 test boot)
+# with modules of the same names, so only take those made for this one.
 declare -A KO
-while IFS= read -r f; do KO[$(basename "$f")]=$f; done < <(find "$OUT" -path "$R" -prune -o -name '*.ko' -print)
+while IFS= read -r f; do KO[$(basename "$f")]=$f; done < <(find "$OUT" -path "$R" -prune -o -name '*.ko' -print0 |
+    xargs -0 grep -laF "vermagic=$KVER ")
 
 # Stage lists in stock order (vendor_boot first stage, then vendor_dlkm second stage)
 BLOCK=$P/initramfs/modules.blocklist
@@ -75,6 +77,9 @@ done < <(find "$KOUT" -name '*.ko')
 for ko in "$P"/out/rt6010-ko/*.ko; do
     [[ -f $ko && -z ${NO_PORTS:-} ]] && "$STRIP" --strip-debug -o "$MD/$(basename "$ko")" "$ko"
 done
+
+wrong=$(find "$MD" -name '*.ko' -print0 | xargs -0 grep -LaF "vermagic=$KVER " || true)
+[[ -z $wrong ]] || { echo "modules for another kernel:" >&2; echo "$wrong" >&2; exit 1; }
 
 depmod -b "$R" -F "$KOUT/System.map" -e "$KVER" 2>&1 | grep -v 'needs unknown symbol' | head -20 || true
 echo "unresolved symbols: $(depmod -n -b "$R" -F "$KOUT/System.map" -e "$KVER" 2>&1 >/dev/null | grep -c 'needs unknown symbol')"
