@@ -29,6 +29,12 @@
 #include <linux/regulator/consumer.h>
 #include <linux/version.h>
 
+/* the callbacks around the picture (panel_enabled, panel_disabling) are not in older kernels */
+#define FT_PANEL_FOLLOWER (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0))
+#if FT_PANEL_FOLLOWER
+#include <drm/drm_panel.h>
+#endif
+
 #define FT_NAME			"focaltech-ft3519"
 #define FT_MAX_POINTS		10
 #define FT_REG_TOUCH		0x01
@@ -47,6 +53,11 @@
 #define FT_REG_GESTURE_EN	0xD0	/* gesture mode, the chip's mode with the screen off */
 #define FT_REG_GESTURE_OUT	0xD3	/* gesture id, then the point count */
 #define FT_GESTURE_DOUBLETAP	0x24
+#define FT_GESTURE_TAP		0x27
+#define FT_REG_GESTURES		0xD1	/* which gestures the chip looks for */
+#define FT_GESTURES_MIN		0x7F	/* what the vendor writes when it wants none */
+#define FT_DOUBLETAP_MS		500
+#define FT_DOUBLETAP_DIST	200	/* in pixels, in each direction */
 
 /*
  * The Goodix fingerprint driver learns about a finger on the spot through the vendor
@@ -62,8 +73,9 @@ int touchpanel_event_call_notifier(unsigned long val, void *data);
 
 /*
  * Screen on and off come from the vendor display notifier (module mtk_disp_notify, values
- * from its mtk_disp_notify.h), taken at run time like the one above. Without it (mainline)
- * the controller simply stays awake with the screen off.
+ * from its mtk_disp_notify.h), taken at run time like the one above. On mainline the driver
+ * follows the panel its node points to ("panel"). Without either the controller simply stays
+ * awake with the screen off.
  */
 #define FT_DISP_EARLY_EVENT_BLANK	0x00
 #define FT_DISP_EVENT_BLANK		0x01
@@ -101,12 +113,17 @@ struct ft3519 {
 	int (*tp_notify)(unsigned long val, void *data);
 	struct input_dev *gesture_input;	/* KEY_WAKEUP for double-tap, a keyboard to the compositor */
 	bool double_tap;	/* /proc/touchpanel/double_tap_enable */
+	unsigned long tap_time;	/* the last single tap with the screen off, 0: none */
+	u16 tap_x, tap_y;
 	bool suspended;		/* screen off */
 	bool asleep;		/* suspended in sleep mode (IRQ off), not in gesture mode */
 	bool irq_wake;
 	struct notifier_block disp_nb;
 	int (*disp_unregister)(struct notifier_block *nb);
 	struct work_struct resume_work;
+#if FT_PANEL_FOLLOWER
+	struct drm_panel_follower follower;
+#endif
 };
 
 /* The chip answers a read after writing the register address */
@@ -162,8 +179,27 @@ static void ft_report_fod(struct ft3519 *ft)
 		ft->tp_notify(ft->fp_down ? FT_TP_FPEVENT_DOWN : FT_TP_FPEVENT_UP, &c);
 }
 
+/*
+ * The chip reports each tap as a single one, whether asked for all gestures (0xFF to 0xD1-0xD8, as
+ * the vendor does) or for none. So look for two of them, soon after another and close together.
+ */
+static bool ft_second_tap(struct ft3519 *ft, const u8 *report)
+{
+	u16 x = ((report[2] & 0x0F) << 8) | report[3];
+	u16 y = ((report[4] & 0x0F) << 8) | report[5];
+	bool second = ft->tap_time &&
+		      time_before(jiffies, ft->tap_time + msecs_to_jiffies(FT_DOUBLETAP_MS)) &&
+		      abs(x - ft->tap_x) < FT_DOUBLETAP_DIST &&
+		      abs(y - ft->tap_y) < FT_DOUBLETAP_DIST;
+
+	ft->tap_time = second ? 0 : jiffies;
+	ft->tap_x = x;
+	ft->tap_y = y;
+	return second;
+}
+
 /* In gesture mode (screen off), like the vendor fts_gesture_readdata() */
-static void ft_read_gesture(struct ft3519 *ft)
+static void ft_read_gesture(struct ft3519 *ft, const u8 *report)
 {
 	u8 en, g[2];
 
@@ -172,8 +208,14 @@ static void ft_read_gesture(struct ft3519 *ft)
 	if (ft_read(ft, FT_REG_GESTURE_OUT, g, sizeof(g)))
 		return;
 	dev_dbg(ft->dev, "gesture 0x%02x\n", g[0]);
-	if (g[0] != FT_GESTURE_DOUBLETAP || !ft->double_tap)
+	if (!ft->double_tap)
 		return;
+	if (g[0] == FT_GESTURE_TAP) {
+		if (!ft_second_tap(ft, report))
+			return;
+	} else if (g[0] != FT_GESTURE_DOUBLETAP) {
+		return;
+	}
 	input_report_key(ft->gesture_input, KEY_WAKEUP, 1);
 	input_sync(ft->gesture_input);
 	input_report_key(ft->gesture_input, KEY_WAKEUP, 0);
@@ -221,7 +263,7 @@ static irqreturn_t ft_irq_thread(int irq, void *data)
 	ft_report_fod(ft);
 	if (ft->suspended) {
 		/* screen off: no touches, only the fingerprint spot above and gestures */
-		ft_read_gesture(ft);
+		ft_read_gesture(ft, buf);
 		mutex_unlock(&ft->lock);
 		return IRQ_HANDLED;
 	}
@@ -462,24 +504,18 @@ static int ft_set_gesture_mode(struct ft3519 *ft, u8 on)
 
 /*
  * Screen off, like the vendor fts_ts_suspend(): gesture mode while double-tap or the
- * fingerprint spot need the chip (the vendor writes 0xFF to 0xD1-0xD8 for all gestures,
- * 0x7F to 0xD1 for none), else sleep mode with the interrupt off.
+ * fingerprint spot need the chip, else sleep mode with the interrupt off.
  */
 static void ft_suspend(struct ft3519 *ft)
 {
 	bool fod = ft->fod_state != FT_FOD_DISABLE;
-	static const u8 gesture_regs[] = { 0xD1, 0xD2, 0xD5, 0xD6, 0xD7, 0xD8 };
-	int i;
 
 	mutex_lock(&ft->lock);
 	if (ft->suspended)
 		goto out;
 	if (ft->double_tap || fod) {
-		if (ft->double_tap)
-			for (i = 0; i < ARRAY_SIZE(gesture_regs); i++)
-				ft_write_reg(ft, gesture_regs[i], 0xFF);
-		else
-			ft_write_reg(ft, 0xD1, 0x7F);
+		ft_write_reg(ft, FT_REG_GESTURES, FT_GESTURES_MIN);
+		ft->tap_time = 0;
 		if (fod)
 			ft_write_reg(ft, FT_REG_FOD_EN, FT_REG_FOD_VALUE);
 		if (ft_set_gesture_mode(ft, 1))
@@ -560,7 +596,6 @@ static void ft_init_disp_notify(struct ft3519 *ft)
 {
 	int (*reg)(const char *source, struct notifier_block *nb);
 
-	INIT_WORK(&ft->resume_work, ft_resume_work);
 	reg = symbol_get(mtk_disp_notifier_register);
 	if (!reg) {
 		dev_info(ft->dev, "no display notifier, touch stays on with the screen off\n");
@@ -578,6 +613,54 @@ static void ft_init_disp_notify(struct ft3519 *ft)
 	symbol_put(mtk_disp_notifier_register);
 	devm_add_action_or_reset(ft->dev, ft_disp_unregister, ft);
 }
+
+#if FT_PANEL_FOLLOWER
+/* before the panel goes dark: no touches on a black screen */
+static int ft_panel_disabling(struct drm_panel_follower *follower)
+{
+	struct ft3519 *ft = container_of(follower, struct ft3519, follower);
+
+	cancel_work_sync(&ft->resume_work);
+	ft_suspend(ft);
+	return 0;
+}
+
+/* in a work, so that the chip's reset does not hold up the picture */
+static int ft_panel_enabled(struct drm_panel_follower *follower)
+{
+	struct ft3519 *ft = container_of(follower, struct ft3519, follower);
+
+	schedule_work(&ft->resume_work);
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs ft_follower_funcs = {
+	.panel_disabling = ft_panel_disabling,
+	.panel_enabled = ft_panel_enabled,
+};
+
+/* removing the follower counts as screen off: leave the chip and its interrupt awake */
+static void ft_cancel_resume(void *data)
+{
+	struct ft3519 *ft = data;
+
+	cancel_work_sync(&ft->resume_work);
+	ft_resume_work(&ft->resume_work);
+}
+
+static int ft_follow_panel(struct ft3519 *ft)
+{
+	int ret;
+
+	/* runs after the follower is gone */
+	ret = devm_add_action_or_reset(ft->dev, ft_cancel_resume, ft);
+	if (ret)
+		return ret;
+
+	ft->follower.funcs = &ft_follower_funcs;
+	return devm_drm_panel_add_follower(ft->dev, &ft->follower);
+}
+#endif
 
 static int ft_init_input(struct ft3519 *ft)
 {
@@ -644,6 +727,7 @@ static int ft_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	ft->dev = dev;
 	ft->double_tap = true;
 	mutex_init(&ft->lock);
+	INIT_WORK(&ft->resume_work, ft_resume_work);
 	i2c_set_clientdata(client, ft);
 
 	/* EPROBE_DEFER here leaves the device to the vendor driver, which is the fallback */
@@ -692,7 +776,17 @@ static int ft_probe(struct i2c_client *client, const struct i2c_device_id *id)
 		return dev_err_probe(dev, ret, "cannot create /proc/touchpanel\n");
 	devm_add_action_or_reset(dev, ft_remove_proc, ft);
 	devm_add_action_or_reset(dev, ft_put_notify, ft);
+#if FT_PANEL_FOLLOWER
+	if (drm_is_panel_follower(dev)) {
+		ret = ft_follow_panel(ft);
+		if (ret)
+			return dev_err_probe(dev, ret, "cannot follow the panel\n");
+	} else {
+		ft_init_disp_notify(ft);
+	}
+#else
 	ft_init_disp_notify(ft);
+#endif
 
 	dev_info(dev, "touch ready, %ux%u\n", ft->max_x, ft->max_y);
 	return 0;

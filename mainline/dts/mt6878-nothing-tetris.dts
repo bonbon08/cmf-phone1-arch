@@ -198,7 +198,7 @@
 &dsi0 {
 	status = "okay";
 
-	panel@0 {
+	panel: panel@0 {
 		compatible = "nothing,tetris-panel", "samsung,s6e8fc3x02";
 		reg = <0>;
 		reset-gpios = <&pio 90 GPIO_ACTIVE_LOW>;

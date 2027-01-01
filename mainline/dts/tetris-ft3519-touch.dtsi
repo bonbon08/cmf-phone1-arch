@@ -19,6 +19,7 @@
 		reset-gpios = <&pio 6 GPIO_ACTIVE_LOW>;
 		dvdd-gpios = <&pio 69 GPIO_ACTIVE_HIGH>;
 		vdd-supply = <&mt6369_vtp>;
+		panel = <&panel>;
 		focaltech,display-coords = <0 0 1080 2400>;
 	};
 };
