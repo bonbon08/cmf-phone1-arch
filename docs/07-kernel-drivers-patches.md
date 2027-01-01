@@ -353,3 +353,22 @@ The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
 power and clocks, our tree adds the MT6878 to the two drivers that talk to it. Mesa supports the
 Mali-G615 from 26.3 on. simpledrm copies the GPU's frames with the CPU, so `apply-to-tree.sh` adds
 a cache sync there; without it parts of old frames can show.
+
+The display runs on mainline's `mediatek-drm`. `mainline/tree-patches/display.patch` adds the MT6878:
+two overlay blocks, the encoder for compressed video (DSC), the DSI and its PHY. The panel has a
+driver of its own (S6E8FC3X02, 60 and 120 Hz, brightness). The driver replaces simpledrm at boot; screen
+off stops the clocks and the PLL and saves about 0.6 W. The power domain of the display has to stay
+on for now: its reset locks the routes between the blocks, and only the secure world can open them
+again, through the command engine. Whether the call described below does that is not tested yet.
+
+The display reads its frames through an IOMMU (`mainline/tree-patches/iommu.patch`). Mainline's drivers
+need three additions for the MT6878, all of them calls into the firmware:
+
+| Call | When | Without it |
+|---|---|---|
+| SMC 0x514, 0x400: set up the secure bank | when the IOMMU starts | the firmware's command engine thread hangs until the next reboot, the screen stays white |
+| SMC 0x518, 1: switch the display's ports to the IOMMU | each time the larb (the display's bus port) wakes up | the ports bypass the IOMMU and read at wrong addresses: stripes, and no error message |
+| 0xbb00ffa7: announce a changed mapping | with each map and unmap | the vendor driver does it; the hypervisor keeps the page table the hardware uses |
+
+The clocks of the display are built into the kernel. As modules they come after the 10 seconds the
+kernel waits for them, and the display then runs without the IOMMU.

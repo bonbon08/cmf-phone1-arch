@@ -368,3 +368,23 @@ Die GPU läuft mit Mainlines `panthor`: Ihre Firmware (GPUEB) schaltet Strom und
 Takt, unser Baum ergänzt den MT6878 in den zwei Treibern, die mit ihr reden. Mesa unterstützt die
 Mali-G615 ab 26.3. simpledrm kopiert die Bilder der GPU mit der CPU, deshalb ergänzt
 `apply-to-tree.sh` dort einen Cache-Abgleich; ohne ihn können Reste alter Bilder erscheinen.
+
+Das Display läuft mit Mainlines `mediatek-drm`. `mainline/tree-patches/display.patch` ergänzt den
+MT6878: zwei Overlay-Blöcke, den Encoder für komprimiertes Video (DSC), das DSI und sein PHY. Das
+Panel hat einen eigenen Treiber (S6E8FC3X02, 60 und 120 Hz, Helligkeit). Der Treiber löst simpledrm
+beim Start ab; „Bildschirm aus“ hält Takte und PLL an und spart etwa 0,6 W. Die Power-Domain des
+Displays muss vorerst an bleiben: Ihr Reset sperrt die Verbindungen zwischen den Blöcken, und nur die
+sichere Welt kann sie wieder öffnen, über die Befehls-Engine. Ob der unten beschriebene Aufruf das
+erledigt, ist noch nicht getestet.
+
+Das Display liest seine Bilder über eine IOMMU (`mainline/tree-patches/iommu.patch`). Mainlines Treiber
+brauchen für den MT6878 drei Ergänzungen, alle sind Aufrufe an die Firmware:
+
+| Aufruf | Wann | Ohne ihn |
+|---|---|---|
+| SMC 0x514, 0x400: gesicherte Bank einrichten | beim Start der IOMMU | der Thread der Firmware auf der Befehls-Engine hängt bis zum nächsten Neustart, der Bildschirm bleibt weiß |
+| SMC 0x518, 1: Anschlüsse des Displays auf die IOMMU schalten | bei jedem Aufwachen der Larb (Busanschluss des Displays) | die Anschlüsse umgehen die IOMMU und lesen an falschen Adressen: Streifen, ohne Fehlermeldung |
+| 0xbb00ffa7: geänderte Zuordnung melden | bei jedem Anlegen und Lösen | der Herstellertreiber macht es so; der Hypervisor führt die Seitentabelle, die die Hardware benutzt |
+
+Die Takte des Displays sind fest im Kernel. Als Module kommen sie erst nach den 10 Sekunden, die der
+Kernel auf sie wartet, und das Display läuft dann ohne IOMMU.

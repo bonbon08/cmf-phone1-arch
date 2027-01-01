@@ -25,6 +25,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/clk/mediatek/clk-mt6878-topckgen.c \
          drivers/clk/mediatek/clk-mt6878-vlpckgen.c \
          drivers/clk/mediatek/clk-mt6878-peri.c \
+         drivers/clk/mediatek/clk-mt6878-mm.c \
          drivers/clk/mediatek/clk-mt6685.c \
          drivers/pinctrl/mediatek/pinctrl-mtk-mt6878.h \
          drivers/spmi/spmi-mtk-pmif.c \
@@ -39,6 +40,8 @@ for f in drivers/input/misc/rt6010-haptic.c \
          drivers/pmdomain/mediatek/mt6878-pm-domains.h \
          drivers/input/keyboard/mtk-pmic-keys.c \
          drivers/soc/mediatek/mt6878-consys.c \
+         drivers/soc/mediatek/mt6878-mmsys.h \
+         drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c \
          drivers/bluetooth/btmt6878.c \
          drivers/net/wireless/mediatek/mt76/mt7921/soc.c \
          drivers/net/wireless/mediatek/mt76/mt7921/soc.h \
@@ -53,6 +56,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          include/linux/regulator/mt6369-regulator.h \
          include/dt-bindings/clock/mediatek,mt6685-clk.h \
          include/dt-bindings/clock/mediatek,mt6878-clk.h \
+         include/dt-bindings/memory/mediatek,mt6878-memory-port.h \
          include/dt-bindings/power/mediatek,mt6878-power.h \
          include/dt-bindings/reset/mediatek,mt6878-consys.h \
          include/dt-bindings/iio/adc/mediatek,mt6375-adc.h \
@@ -67,6 +71,7 @@ for f in drivers/input/misc/rt6010-haptic.c \
          Documentation/devicetree/bindings/net/bluetooth/mediatek,mt6878-bluetooth.yaml \
          Documentation/devicetree/bindings/sound/mediatek,mt6878-afe.yaml \
          Documentation/devicetree/bindings/sound/mediatek,mt6878-sound.yaml \
+         Documentation/devicetree/bindings/display/panel/samsung,s6e8fc3x02.yaml \
          Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml; do
     install -Dm644 "$M/$f" "$T/$f"
 done
@@ -746,4 +751,8 @@ insert("MAINTAINERS", "RICOH R5C592 MEMORYSTICK DRIVER\n",
        "F:\tDocumentation/devicetree/bindings/input/richtek,rt6010-haptic.yaml\n"
        "F:\tdrivers/input/misc/rt6010-haptic.c\n\n")
 PY
+# larger edits of existing files, on top of the ones above
+for p in "$M"/tree-patches/*.patch; do
+    patch -d "$T" -p1 -s --no-backup-if-mismatch < "$p"
+done
 echo "applied to $T"
